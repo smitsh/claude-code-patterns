@@ -20,6 +20,9 @@ from core.platform import Platform
 from core.store import Refused, audit, now, registry
 from gate.gate import approve, rollback
 from gateway.guard import decide_hold
+from graders import rubric
+from graders.rubric import Criterion
+from optimize.whatif import Change
 
 ROLES = {
     "executive": {"overview"},
@@ -63,6 +66,14 @@ class Verdict(BaseModel):
 
 class Switch(BaseModel):
     on: bool
+
+
+class Draft(BaseModel):
+    model: str
+
+
+class Rules(BaseModel):
+    criteria: list[Criterion]
 
 
 class Outage(BaseModel):
@@ -126,6 +137,10 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
     async def refused(_request, e: Refused):
         return JSONResponse({"detail": str(e)}, 409)
 
+    @app.exception_handler(ValueError)
+    async def not_valid(_request, e: ValueError):
+        return JSONResponse({"detail": str(e)}, 400)
+
     # -- signing in ------------------------------------------------------------------------
 
     @app.post("/api/login")
@@ -175,6 +190,47 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
     @app.get("/api/releases")
     def releases(user: Annotated[User, may("overview")]):
         return data.releases(p)
+
+    @app.get("/api/whatif")
+    def whatif(user: Annotated[User, may("overview")]):
+        return data.whatif_screen(p)
+
+    @app.post("/api/whatif/estimate")
+    def whatif_estimate(body: Change, user: Annotated[User, may("overview")]):
+        return data.whatif_estimate(p, body)
+
+    @app.post("/api/whatif/test")
+    def whatif_test(body: Change, user: Annotated[User, may("release")]):
+        """Costs model calls, so not everyone may. It never touches what is live."""
+        started = data.whatif_test(p, body)
+        log(user, "started what-if test", started["config"])
+        if demo:
+            demo.replay(p.settings)
+        return started
+
+    # -- rubrics, written from customer content -------------------------------------------
+
+    @app.get("/api/rubrics")
+    def rubrics(user: Annotated[User, may("review")]):
+        return data.rubrics(p)
+
+    @app.post("/api/rubrics")
+    def draft_rubric(body: Draft, user: Annotated[User, may("review")]):
+        rubric_id = rubric.draft(p, body.model, user.name)
+        log(user, "drafted rubric from past tasks", rubric_id)
+        return {"id": rubric_id}
+
+    @app.post("/api/rubrics/{rubric_id}")
+    def edit_rubric(rubric_id: str, body: Rules, user: Annotated[User, may("review")]):
+        rubric.edit(p, rubric_id, body.criteria, user.name)
+        log(user, "edited rubric", rubric_id)
+        return {}
+
+    @app.post("/api/rubrics/{rubric_id}/approve")
+    def approve_rubric(rubric_id: str, user: Annotated[User, may("release")]):
+        rubric.approve(p, rubric_id, user.name)
+        log(user, "approved rubric", rubric_id)
+        return {}
 
     # -- customer content ------------------------------------------------------------------
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
+import yaml
 
 from core.config import dump_config, load_config
 from core.platform import Platform, Settings
@@ -62,6 +63,7 @@ def cmd_worker(p: Platform, a) -> None:
     from replay.evaluate import work
 
     while True:
+        p.refresh_judge()  # a rubric may have been approved in the console since
         work(p, a.run)
         if a.once:
             return
@@ -151,10 +153,32 @@ def cmd_judge(p: Platform, a) -> int:
 
     judges = [g for g in p.adapter.graders() if g.name == "judge"]
     if not judges:
-        raise Refused("set JUDGE_MODEL and JUDGE_RUBRIC first")
+        raise Refused("set JUDGE_MODEL, and approve a rubric or set JUDGE_RUBRIC")
     r = judges[0].calibrate(list(read_jsonl(a.labels)))
     print(json.dumps(r, indent=2))
     return 0 if r["accepted"] else 1
+
+
+def cmd_rubric(p: Platform, a) -> None:
+    from graders import rubric
+
+    if a.sub == "draft":
+        a.id = rubric.draft(p, a.model, a.by, a.limit)
+    elif a.sub == "edit":
+        rules = yaml.safe_load(Path(a.file).read_text())
+        rubric.edit(p, a.id, [rubric.Criterion.model_validate(c) for c in rules], a.by)
+    elif a.sub == "approve":
+        rubric.approve(p, a.id, a.by)
+    elif a.sub == "labels":
+        rows = rubric.label_sheet(p, a.id, a.limit)
+        Path(a.out).write_text("".join(json.dumps(r) + "\n" for r in rows))
+        print(f"{len(rows)} answers written to {a.out}, for two experts to label. It holds redacted customer data.")
+        return
+    r = rubric.get(p, a.id)
+    print(f"# {a.id}: {r['status']}, from {len(r['read_tasks'])} past tasks, {r['corrected']} with a correction")
+    print(yaml.safe_dump(r["criteria"], sort_keys=False, allow_unicode=True))
+    for q in r["questions"]:
+        print(f"# open question: {q}")
 
 
 def cmd_sample(p: Platform, a) -> None:
@@ -248,6 +272,20 @@ def parser() -> argparse.ArgumentParser:
     add("rollback", cmd_rollback, "Go back to the previous live config")
     add("passthrough", cmd_passthrough, "Stop or resume optimizing at once", arg("state", choices=["on", "off"]))
     add("calibrate-judge", cmd_judge, "Compare the AI judge with expert labels", arg("labels"))
+    sp = sub.add_parser("rubric", help="Draft a grading rubric from past work").add_subparsers(
+        dest="sub", required=True
+    )
+    for name, args in {
+        "draft": [arg("--model", required=True), arg("--by", required=True), arg("--limit", type=int, default=40)],
+        "show": [arg("id")],
+        "edit": [arg("id"), arg("file", help="YAML list of rules, as `show` prints it"), arg("--by", required=True)],
+        "approve": [arg("id"), arg("--by", required=True)],
+        "labels": [arg("id"), arg("--out", required=True), arg("--limit", type=int, default=150)],
+    }.items():
+        one = sp.add_parser(name)
+        for flags, kw in args:
+            one.add_argument(*flags, **kw)
+        one.set_defaults(fn=cmd_rubric, standalone=False)
     add("sample", cmd_sample, "Print redacted records for a check by hand", arg("-n", type=int, default=100))
     add("purge", cmd_purge, "Delete what is past its retention date")
     add("otel", cmd_otel, "Send recent spans to an OpenTelemetry collector", arg("--endpoint", required=True),

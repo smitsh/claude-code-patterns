@@ -67,6 +67,16 @@ function button(text, action, props = {}) {
   return h("span", { class: "row" }, b, error);
 }
 
+/** Ask in the page itself. Resolves to true only when the person agrees. */
+function agree(question, yes) {
+  return new Promise((done) => {
+    const box = h("dialog", { "aria-label": question }, h("p", {}, question), h("div", { class: "row" },
+      h("button", { type: "button", class: "main", onclick: () => box.close("yes") }, yes), h("button", { type: "button", onclick: () => box.close("") }, "Cancel")));
+    box.addEventListener("close", () => { box.remove(); done(box.returnValue === "yes"); });
+    document.body.append(box); box.showModal();
+  });
+}
+
 const tip = document.getElementById("tip");
 function showTip(event, ...kids) {
   tip.replaceChildren(...kids.flat());
@@ -191,6 +201,60 @@ const screens = {
           ["Cost cut", (r) => share(r.cut), true], ["Tasks", (r) => count(r.tasks), true]], w.tried, "No fixes tried yet."))];
   } },
 
+  whatif: { name: "What if", needs: "overview", async draw() {
+    const w = await api("whatif");
+    const picked = { drop_fields: {}, move_changing_text: false, fixed_order: false, compact_after: null, model: null, small_model: null, small_steps: [] };
+    const answer = h("div", { "aria-live": "polite" });
+    let turnNo = 0, last = null;
+    const changed = () => { turnNo += 1; last = null; estimate(turnNo); };
+    const tick = (id, text, note, set) => h("label", { class: "tick", for: id }, h("input", { type: "checkbox", id, onchange: (e) => { set(e.target.checked); changed(); } }), h("span", {}, text, note && h("span", { class: "small muted" }, " " + note)));
+    const pick = (id, text, choices, set) => h("label", { class: "field", for: id }, text, h("select", { id, onchange: (e) => { set(e.target.value || null); changed(); } }, choices.map(([v, t]) => h("option", { value: v }, t))));
+    const small = w.models.filter((m) => m.size === "small");
+    const bulky = w.tools.map((t) => ({ ...t, fields: t.fields.filter((f) => f.tokens >= 20) })).filter((t) => t.fields.length);
+    async function estimate(mine) {
+      let e;
+      try { e = await api("whatif/estimate", picked); } catch (x) { if (mine === turnNo) answer.replaceChildren(h("p", { class: "muted" }, x.message === "nothing has been changed yet" ? "Choose a change to see what it would do." : x.message)); return; }
+      if (mine !== turnNo) return;
+      last = e;
+      const names = [...new Set([...Object.keys(e.now.parts), ...Object.keys(e.then.parts)])];
+      const most = Math.max(...names.map((n) => Math.max(e.now.parts[n] || 0, e.then.parts[n] || 0)));
+      const bar = (v, k) => h("div", { class: "track" }, h("div", { class: "lane" }, h("div", { class: "fill " + k, "data-w": v / most })), h("span", { class: "small" }, count(v)));
+      const rows = names.map((n) => h("div", { class: "bar pair" }, h("span", {}, n), h("div", {}, bar(e.now.parts[n] || 0, "k1"), bar(e.then.parts[n] || 0, "k2"))));
+      answer.replaceChildren(
+        h("div", { class: "hero" }, h("div", {}, h("div", { class: "small muted" }, "Estimated cost change"), h("div", { class: "value" }, `${e.cut >= 0 ? "−" : "+"}${share(Math.abs(e.cut))}`)),
+          h("div", { class: "why" }, h("p", {}, `${money(e.now.cost)} → ${money(e.then.cost)} per task. Input ${count(e.now.input)} → ${count(e.then.input)} tokens, ${share(e.now.cached / e.now.input, 0)} → ${share(e.then.cached / e.then.input, 0)} read from the cache.`),
+            h("p", { class: "small muted" }, `Worked out from ${plural(e.tasks, "recorded task")}, without calling a model. For the setup as it is, the same method comes within ${share(Math.abs(e.error))} of the real bill. It assumes the agent takes the same steps, and says nothing about whether its answers stay right.`))),
+        h("h3", {}, "What the context is made of, tokens sent per task"),
+        h("div", { class: "legend" }, h("span", {}, h("i", { class: "k1" }), "Now"), h("span", {}, h("i", { class: "k2" }), "With the change")), h("div", {}, rows),
+        allowed("whatif", "release") ? h("div", { class: "row" }, button(`Test it on ${plural(w.dataset_tasks, "past task")}`, async () => {
+          if (last !== e) return;
+          if (await agree(`Replay ${plural(w.dataset_tasks, "past task")} with this change? It calls the models, up to three times per task at about ${money(e.then.cost)} each, and carries out no real action.`, "Start the test")) { await api("whatif/test", picked); await render(); }
+        }, { class: "main" })) : h("p", { class: "small muted" }, "An approver can test this on past tasks."));
+      for (const x of answer.querySelectorAll("[data-w]")) x.style.width = Math.max(0.3, x.dataset.w * 100) + "%";
+    }
+    const tests = h("div", {});
+    const showTests = (rows) => tests.replaceChildren(table([["Change", (r) => h("div", {}, h("div", {}, r.what), h("code", { class: "muted" }, r.config))],
+      ["Result", (r) => (r.left ? mark("wait", `${plural(r.left, "replay")} to go`) : h("div", {}, r.result === "ship" ? mark("good", "Quality held") : mark("bad", "Did not pass"), r.failed.map((f) => h("div", { class: "small muted" }, f))))],
+      ["Measured cost cut", (r) => (r.left ? none : share(r.cost.cut)), true], ["Success", (r) => (r.left ? none : `${share(r.success.baseline)} → ${share(r.success.candidate)}`), true]], rows, "Nothing tested yet."));
+    showTests(w.tests);
+    const again = async () => { if (!tests.isConnected) return; const n = await api("whatif").catch(() => null); if (n) showTests(n.tests); if (!n || n.tests.some((t) => t.left)) setTimeout(again, 4000); };
+    if (w.tests.some((t) => t.left)) setTimeout(again, 4000);
+    answer.replaceChildren(h("p", { class: "muted" }, "Choose a change to see what it would do."));
+    return [heading("What if", "Try a different context setup. You get an estimate at once, and proof only by replaying past tasks. Nothing here changes what is live."),
+      h("div", { class: "split even" }, card("Change the context", null,
+        bulky.map((t) => h("fieldset", {}, h("legend", {}, "Leave out of ", h("code", {}, t.tool), " results"), t.fields.map((f, i) => tick(`f-${t.tool}-${i}`, f.field, `about ${count(f.tokens)} tokens each time`, (on) => {
+          const now = new Set(picked.drop_fields[t.tool] || []); if (on) now.add(f.field); else now.delete(f.field); picked.drop_fields[t.tool] = [...now]; })))),
+        h("fieldset", {}, h("legend", {}, "Order"), w.changing_text.length > 0 && tick("w-move", "Move changing text to the end", w.changing_text.map((x) => x.replace(/^\^/, "")).join(" "), (on) => { picked.move_changing_text = on; }),
+          tick("w-order", "Send tools and fields in a fixed order", "", (on) => { picked.fixed_order = on; })),
+        h("fieldset", {}, h("legend", {}, "Old results and models"),
+          pick("w-old", "Shorten old tool results, when that pays", [["", "Never"], ["3", "After 3 more calls"], ["5", "After 5 more calls"]], (v) => { picked.compact_after = v && Number(v); }),
+          pick("w-model", "Model for every step", [["", "As it is"], ...w.models.map((m) => [m.model, m.model])], (v) => { picked.model = v; }),
+          small.length > 0 && h("div", {}, h("div", { class: "small muted" }, `Or only these steps on ${small[0].model}`), w.steps.map((x, i) => tick(`s-${i}`, h("code", {}, x.step_type), "", (on) => {
+            const now = new Set(picked.small_steps); if (on) now.add(x.step_type); else now.delete(x.step_type); picked.small_steps = [...now]; picked.small_model = now.size ? small[0].model : null; }))))),
+        card("Estimate", null, answer)),
+      card("Tests", "Replayed on development tasks with the recorded tool answers. A change that holds up here still has to pass the release gate on tasks nobody has tuned against.", tests)];
+  } },
+
   models: { name: "Models", needs: "overview", async draw() {
     const m = await api("models");
     const state = { proven: ["good", "Proven on the test set"], screened: ["wait", "Passed on development tasks"], try: ["wait", "Worth testing"], keep: ["wait", "Keep"] };
@@ -227,12 +291,12 @@ const screens = {
     return [heading("Releases", "Every change is compared with the agent as it was on the same frozen past tasks. All checks must pass, and then a named person decides."),
       card(null, null, h("div", { class: "row apart" }, h("div", {}, "Live now: ", h("strong", {}, r.active || "the agent as it is"), r.passthrough && h("span", {}, " ", mark("wait", "paused: requests go through unchanged"))),
         can && h("div", { class: "row" }, r.active && button("Roll back", async () => {
-          if (confirm(`Go back to ${r.previous || "the agent as it was"} for new tasks?`)) { await api("rollback", {}); await render(); }
+          if (await agree(`Go back to ${r.previous || "the agent as it was"} for new tasks?`, "Roll back")) { await api("rollback", {}); await render(); }
         }), button(r.passthrough ? "Resume the release" : "Pause all changes", async () => { await api("passthrough", { on: !r.passthrough }); await render(); })))),
       r.decisions.map((d) => card(d.config, d.what,
         h("div", { class: "row apart" }, h("div", { class: "row" }, d.result === "ship" ? mark("good", "Passed the gate") : mark("bad", "Blocked by the gate"), d.live && h("strong", {}, "Live"), d.result === "ship" && d.backup_for.length > 0 && h("strong", {}, `Cleared as a backup for ${d.backup_for.join(", ")}`),
           h("span", { class: "muted small" }, `${when(d.at)}, ${plural(d.success.tasks, "task")} of ${d.versions.dataset.name}${d.approved_by ? `; approved by ${d.approved_by}` : ""}`)),
-        can && d.result === "ship" && !d.approved_by && button(d.backup_for.length ? "Use for everything" : "Make live", async () => { if (confirm(`Use ${d.config} for all new tasks? Your name is recorded.`)) { await api(`releases/${d.id}/approve`, {}); await render(); } }, { class: d.backup_for.length ? "" : "main" })),
+        can && d.result === "ship" && !d.approved_by && button(d.backup_for.length ? "Use for everything" : "Make live", async () => { if (await agree(`Use ${d.config} for all new tasks? Your name is recorded.`, "Use it")) { await api(`releases/${d.id}/approve`, {}); await render(); } }, { class: d.backup_for.length ? "" : "main" })),
         h("p", {}, `Cost per successful task ${money(d.cost.baseline)} → ${money(d.cost.candidate)}`, d.cost.cut !== null && ` (${share(Math.abs(d.cost.cut))} ${d.cost.cut >= 0 ? "lower" : "higher"})`, `. Success ${share(d.success.baseline)} → ${share(d.success.candidate)}. Severe errors ${share(d.severe.baseline_rate, 2)} → ${share(d.severe.candidate_rate, 2)}.`),
         h("details", { open: d.result !== "ship" }, h("summary", {}, "Checks"), h("ul", { class: "plain" }, Object.entries(d.checks).map(([k, c]) => h("li", {}, mark(c.passed ? "good" : "bad", words(k)), h("span", { class: "muted small" }, "  " + c.detail)))),
           h("p", { class: "muted small" }, `Dataset ${d.versions.dataset.hash.slice(0, 12)}, config ${d.versions.configs.candidate.hash.slice(0, 12)}, graders ${Object.entries(d.versions.graders).map((g) => g.join(" ")).join(", ")}`))))];
@@ -255,6 +319,36 @@ const screens = {
       card("Earlier", null, table([["When", (x) => when(x.at)], ["Task", (x) => x.external_id || none], ["Action", (x) => h("code", {}, x.tool)], ["Rule", (x) => x.guard], ["Result", (x) => mark(...state[x.status])], ["By", (x) => x.by || "policy"]], r.past))];
   } },
 
+  rubrics: { name: "Rubrics", needs: "review", async draw() {
+    const r = await api("rubrics");
+    const can = allowed("rubrics", "release");
+    const model = h("select", { id: "r-model" }, r.models.map((m) => h("option", { value: m }, m)));
+    const one = (x) => {
+      const open = x.status === "draft", rules = x.criteria.map((c) => ({ ...c }));
+      const list = h("ol", { class: "rules" });
+      const save = async () => { await api("rubrics/" + x.rubric_id, { criteria: rules.map((c) => ({ ...c, text: c.text.trim() })) }); };
+      const drawRules = () => list.replaceChildren(...rules.map((c, i) => h("li", {},
+        open ? h("textarea", { id: `${x.rubric_id}-${i}`, "aria-label": `Rule ${i + 1}`, rows: 2, oninput: (e) => { c.text = e.target.value; } }, c.text) : h("p", {}, c.text),
+        h("div", { class: "row small" }, open ? h("label", { class: "tick" }, h("input", { type: "checkbox", ...(c.severe ? { checked: true } : {}), onchange: (e) => { c.severe = e.target.checked; } }), "Breaking it is severe") : c.severe && mark("bad", "Breaking it is severe"),
+          h("span", { class: "muted" }, c.tasks.length ? `${plural(c.tasks.length, "past task")} support it:` : "Added by a person"),
+          c.tasks.slice(0, 3).map((t) => (r.tasks[t] ? h("a", { href: "#traces/" + r.tasks[t].run_id }, r.tasks[t].name) : h("code", {}, t.slice(0, 8)))),
+          open && h("button", { type: "button", onclick: () => { rules.splice(i, 1); drawRules(); } }, "Remove")))));
+      drawRules();
+      return card(x.in_use ? "Rubric in use" : open ? "Draft" : "Earlier rubric", `Written by ${x.model} from ${plural(x.read, "past task")}, ${count(x.corrected)} of them corrected by an expert. Asked for by ${x.created_by}, ${when(x.at)}${x.edited_by ? `; edited by ${x.edited_by}` : ""}${x.approved_by ? `; approved by ${x.approved_by}` : ""}.`,
+        list, x.questions.length > 0 && h("div", {}, h("h3", {}, "The past tasks leave open"), h("ul", {}, x.questions.map((q) => h("li", {}, q)))),
+        x.dropped.length > 0 && h("div", {}, h("h3", {}, "Proposed but left out"), h("ul", {}, x.dropped.map((d) => h("li", {}, d.text || "A rule that is not shown", h("span", { class: "small muted" }, ` (${d.why}) `),
+          open && d.text && h("button", { type: "button", onclick: (e) => { rules.push({ text: d.text, severe: false, tasks: [] }); drawRules(); e.target.disabled = true; } }, "Add it anyway"))))),
+        open && h("div", { class: "row" }, h("button", { type: "button", onclick: () => { rules.push({ text: "", severe: false, tasks: [] }); drawRules(); list.lastChild.querySelector("textarea").focus(); } }, "Add a rule"),
+          button("Save", async () => { await save(); await render(); }),
+          can && button("Approve", async () => { if (await agree("Approve this rubric? Your name is recorded, and it can't be changed afterwards.", "Approve")) { await save(); await api(`rubrics/${x.rubric_id}/approve`, {}); await render(); } }, { class: "main" })),
+        x.in_use && h("p", { class: "small" }, r.judge ? mark("good", "The judge agrees with your experts and may grade") : mark("wait", "Not grading yet"), !r.judge && ` The judge must first agree with two experts on at least 100 answers from other tasks: agenteval rubric labels ${x.rubric_id} --out labels.jsonl`));
+    };
+    return [heading("Rubrics", "Rules for the AI judge, which grades tasks that have no verified outcome. They are drafted from your own finished work and mean nothing until a person has approved them."),
+      card("Draft from past work", "Reads up to 40 finished tasks with personal data already replaced: first those where an expert overruled the agent, then an even mix. Test sets are never read. The tasks are sent to the model you choose.",
+        h("div", { class: "row" }, h("label", { for: "r-model" }, "Model"), model, button("Draft a rubric", async () => { await api("rubrics", { model: model.value }); await render(); }, { class: "main" }))),
+      r.rubrics.map(one)];
+  } },
+
   traces: { name: "Traces", needs: "traces", async draw([id]) {
     if (id) return traceView(id);
     const box = h("div", {}), only = h("select", { "aria-label": "Show", onchange: () => { page = 0; load(); } },
@@ -262,7 +356,7 @@ const screens = {
     let page = 0;
     const load = async () => {
       const r = await api(`traces?page=${page}&only=${only.value}`);
-      box.replaceChildren(table([["Task", (x) => h("a", { href: "#traces/" + x.run_id }, x.external_id || x.run_id.slice(0, 8))], ["Agent", (x) => x.agent_id || none], ["When", (x) => when(x.at)], ["Setup", (x) => x.config],
+      box.replaceChildren(table([["Task", (x) => h("div", {}, h("a", { href: "#traces/" + x.run_id }, x.external_id || x.run_id.slice(0, 8)), x.helper && h("div", { class: "small muted" }, "sub-agent"))], ["Agent", (x) => x.agent_id || none], ["When", (x) => when(x.at)], ["Setup", (x) => x.config],
         ["Decision", (x) => x.decision || none], ["Outcome", verdict], ["Calls", (x) => count(x.calls), true], ["Cost", (x) => money(x.cost), true]], r.rows, "No tasks match."),
       h("div", { class: "row" }, page > 0 && button("Newer", async () => { page -= 1; await load(); }), r.more && button("Older", async () => { page += 1; await load(); })));
     };
@@ -279,7 +373,8 @@ const screens = {
 async function traceView(id) {
   const t = await api("traces/" + encodeURIComponent(id));
   const state = { blocked: "blocked by policy", approved: "allowed", rejected: "refused", expired: "not answered in time", pending: "waiting" };
-  return [heading("Trace", `Task ${t.task_id.slice(0, 12)}, ${when(t.at)}, setup ${t.config}`), h("a", { href: "#traces" }, "← All traces"),
+  return [heading("Trace", `Task ${t.task_id.slice(0, 12)}, ${when(t.at)}, setup ${t.config}`), h("div", { class: "row" }, h("a", { href: "#traces" }, "← All traces"), t.parent && h("a", { href: "#traces/" + t.parent }, "The agent that asked for this"),
+    (t.helpers || []).map((x, i) => h("a", { href: "#traces/" + x.run_id }, `Sub-agent ${i + 1} (${money(x.cost)})`))),
     h("div", { class: "tiles" }, tile("Cost", money(t.cost), plural(t.steps.length, "model call")), tile("Decision", t.decision || none, verdict(t)),
       tile("Verified by", t.verified ? t.verified.verified_by : "Nobody yet", t.verified ? "Source: " + t.verified.source : "Graded once the outcome is known")),
     t.stopped.length > 0 && card("Stopped or held", null, table([["Action", (x) => h("code", {}, x.tool)], ["Rule", (x) => x.guard], ["Reason", (x) => x.reason], ["Result", (x) => state[x.status] + (x.by ? ` by ${x.by}` : "")]], t.stopped)),

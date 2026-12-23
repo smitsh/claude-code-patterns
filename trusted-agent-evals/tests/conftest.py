@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from adapters.demo.agent import run_agent
 from adapters.demo.data import make_ticket
+from adapters.demo.model import ERRORS
 from console.demo import ticket_tools
 from core.config import Config
 from core.platform import Platform, Settings
@@ -77,6 +78,13 @@ class World:
 
     def rows(self, table, *where):
         return self.store.rows(sa.select(table).where(*where))
+
+
+@pytest.fixture(autouse=True)
+def no_random_slips(monkeypatch):
+    """The simulated large models misjudge about 1 task in 250. A test that wants mistakes plants its own."""
+    for name in ("large-model", "large-model-b"):
+        monkeypatch.setitem(ERRORS, name, (0.0, 0.0))
 
 
 @pytest.fixture

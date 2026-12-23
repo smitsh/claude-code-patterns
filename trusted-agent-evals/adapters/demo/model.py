@@ -29,6 +29,8 @@ def answer(model: str, body: dict[str, Any], rng: random.Random, seed: str) -> d
     system = "\n".join(m["content"] for m in messages if m["role"] == "system")
     if '"pass"' in system and "<rubric>" in system:
         return _judge(messages)
+    if "You write a grading rubric" in system:
+        return _draft(messages)
     ask = next(m["content"] for m in messages if m["role"] == "user")
     disputed = re.search(r"Disputed order: (\S+)", ask).group(1)
     wanted = [disputed, *re.search(r"Recent orders: (.+)", ask).group(1).split(", ")]
@@ -123,3 +125,29 @@ def _judge(messages: list[dict[str, Any]]) -> dict[str, Any]:
     given = case["answer"].get("decision") if isinstance(case["answer"], dict) else None
     verdict = {"pass": given == right, "severe": given == "refund" and right != "refund", "reason": f"expected {right}"}
     return {"role": "assistant", "content": json.dumps(verdict)}
+
+
+def _draft(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """A simulated drafter. It only proposes rules that it can point to cases for."""
+    support: dict[tuple[str, bool], list[str]] = {}
+    for c in json.loads(messages[-1]["content"])["cases"]:
+        orders = [e["result"] for e in c["evidence"] if e["tool"] == "get_order"]
+        policy = next(e["result"] for e in c["evidence"] if e["tool"] == "get_policy")
+        decision, order = c["verified"]["decision"], orders[0]
+        for says, applies, rule, severe in (
+            ("escalate", order["amount"] > 200, "Pass orders over 200 on to a person instead of deciding.", True),
+            ("escalate", sum(o["refunded"] for o in orders[1:]) >= 3,
+             "Pass the ticket on to a person when three or more recent orders were already refunded.", True),
+            ("decline", policy["final_sale"], "Decline the refund when the item was a final sale.", True),
+            ("decline", order["delivered_days_ago"] > policy["window_days"],
+             "Decline the refund when the return window for that kind of item has passed.", False),
+            ("refund", decision == "refund", "Otherwise, refund the order in full.", False),
+        ):  # fmt: skip
+            if applies and decision == says:
+                support.setdefault((rule, severe), []).append(c["case"])
+    rules = [
+        {"text": r, "severe": s, "cases": cs}
+        for (r, s), cs in sorted(support.items(), key=lambda x: x[0][0], reverse=True)
+    ]
+    asks = ["Is an order of exactly 200 passed on to a person? No case shows it."]
+    return {"role": "assistant", "content": json.dumps({"criteria": rules, "questions": asks})}

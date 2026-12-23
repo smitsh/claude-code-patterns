@@ -23,11 +23,12 @@ from core.config import Config
 from core.context import prompt_hash
 from core.engine import RunState
 from core.store import Store, config, link, run
-from core.trace import add_step, conversation, new_trace, tool_calls, unpack
+from core.trace import add_step, conversation, loads, new_trace, tool_calls, unpack
 from graders.base import grade_live
 from sdk.redact import Redactor
 
 log = logging.getLogger("tracker")
+HANDED_OVER = 20  # characters: a shorter text, such as a sub-agent's name, says too little to match on
 PLAIN = Config(config_id="as-is", description="The agent exactly as it is today.")
 
 
@@ -70,8 +71,12 @@ class Tracker:
             q = sa.select(run.c.run_id).where(run.c.task_id == explicit, run.c.kind == "live")
             found = self.store.one(q.order_by(run.c.started_at.desc()))
             run_id = found and found["run_id"]
-        else:
-            run_id = self._find(messages)
+        # A conversation we know comes first: a sub-agent sends the same task id as the agent that called it.
+        known = self._find(messages)
+        if known and (not explicit or explicit in self._tasks_of(known)):
+            run_id = known
+        elif parent := self._parent(messages):
+            run_id = self._new(None, body, headers, parent)
         if run_id is None:
             run_id = self._new(explicit, body, headers)
         row = self.store.get_run(run_id)
@@ -79,11 +84,32 @@ class Tracker:
         state = RunState(cfg, key=run_id, live=True, mode=self._mode(cfg, body), **row["state"])
         return run_id, state
 
-    def _new(self, explicit: str | None, body: dict[str, Any], headers: dict[str, str]) -> str:
+    def _parent(self, messages: list[dict[str, Any]]) -> str | None:
+        """The run whose agent just handed over exactly this text, if this is a sub-agent's first call."""
+        said = [m for m in messages if m["role"] not in ("system", "developer")]
+        if not said or any(m["role"] != "user" for m in said):
+            return None
+        q = sa.select(link.c.run_id).where(link.c.state == self._handed_over(_essence(said[0])[1]),
+                                           link.c.at > time.time() - self.link_ttl)  # fmt: skip
+        row = self.store.one(q.order_by(link.c.id.desc()))
+        return row and row["run_id"]
+
+    def _handed_over(self, text: str) -> str:
+        return self.store.cipher.mac("handed over:" + text.strip())
+
+    def _tasks_of(self, run_id: str) -> set[str]:
+        row = self.store.get_run(run_id)
+        above = self.store.get_run(row["parent_run_id"]) if row["parent_run_id"] else None
+        return {row["task_id"]} | ({above["task_id"]} if above else set())
+
+    def _new(self, explicit: str | None, body: dict[str, Any], headers: dict[str, str],
+             parent: str | None = None) -> str:  # fmt: skip
         task_id = explicit or uuid.uuid4().hex
         external = headers.get("x-external-id") or self.adapter.external_id(body["messages"])
         self.store.add_task(task_id, self.adapter.name, agent_id=headers.get("x-agent-id"), external_id=external)
         # A task keeps the config it started with, so a release never breaks its cache half way.
+        if parent:
+            return self.store.start_run(task_id, self.store.get_run(parent)["config_id"], "live", parent=parent)
         return self.store.start_run(task_id, self.store.registry()["active"] or PLAIN.config_id, "live")
 
     def _mode(self, cfg: Config, body: dict[str, Any]) -> str:
@@ -105,6 +131,11 @@ class Tracker:
         chain = [*body["messages"], message]
         keys = [self._state_key(chain, len(chain) - 1)]
         keys += [self.store.cipher.mac("call:" + c["id"]) for c in message.get("tool_calls") or []]
+        for c in message.get("tool_calls") or []:
+            if c["function"]["name"] in self.adapter.domain.delegates:
+                args = loads(c["function"]["arguments"])
+                texts = args.values() if isinstance(args, dict) else ()
+                keys += [self._handed_over(x) for x in texts if isinstance(x, str) and len(x) >= HANDED_OVER]
         with self.store.engine.begin() as c:
             c.execute(link.insert(), [{"state": k, "run_id": run_id, "used": False, "at": time.time()} for k in keys])
             c.execute(run.update().where(run.c.run_id == run_id).values(state=state.dump()))

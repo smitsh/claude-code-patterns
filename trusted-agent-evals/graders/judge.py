@@ -8,7 +8,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from core.config import Catalog
-from core.store import Refused, Store, content_hash, judge, now
+from core.store import Refused, Store, content_hash, judge, now, task
 from core.transport import Transport
 from graders.base import Case, Score
 
@@ -26,7 +26,10 @@ MIN_LABELS, MIN_AGREEMENT = 100, 0.90
 class JudgeGrader:
     name, decides = "judge", True
 
-    def __init__(self, store: Store, catalog: Catalog, transport: Transport, model: str, rubric: str):
+    def __init__(self, store: Store, catalog: Catalog, transport: Transport, model: str, rubric: str,
+                 not_for_calibration: list[str] | None = None):  # fmt: skip
+        """`not_for_calibration`: the past tasks that a drafted rubric was written from."""
+        self.read_tasks = None if not_for_calibration is None else set(not_for_calibration)
         self.store, self.transport, self.model_name, self.rubric = store, transport, model, rubric
         self.model = catalog.approved(model)
         self.version = content_hash([PROMPT, model, rubric])[:12]  # any change means a new calibration
@@ -64,6 +67,15 @@ class JudgeGrader:
         """Each label: task, evidence, answer, expert_a, expert_b, settled (when they differ), severe."""
         if len(labels) < MIN_LABELS:
             raise Refused(f"{len(labels)} labelled runs; {MIN_LABELS} are needed")
+        if any(not isinstance(x[k], bool) for x in labels for k in ("expert_a", "expert_b")):
+            raise Refused("every run needs a true or false from both experts")
+        if self.read_tasks is not None:
+            used = [x for x in labels if not x.get("task_id") or x["task_id"] in self.read_tasks]
+            if used:
+                raise Refused(f"{len(used)} runs name no task, or one that the rubric was written from")
+            known = {r["task_id"] for r in self.store.rows(sa.select(task.c.task_id))}
+            if any(x["task_id"] not in known for x in labels):
+                raise Refused("some runs name a task that is not in this deployment")
         open_cases = [i for i, x in enumerate(labels) if x["expert_a"] != x["expert_b"] and x.get("settled") is None]
         if open_cases:
             raise Refused(f"the experts still disagree on {len(open_cases)} runs; settle those first")

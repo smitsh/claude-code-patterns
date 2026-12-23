@@ -78,3 +78,13 @@ i.k1 { background: var(--s1); } i.k2 { background: var(--s2); }
   nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); padding: 8px; align-items: center; }
   nav strong { display: none; } nav a { white-space: nowrap; gap: 6px; } nav .who { margin: 0; padding: 0 4px; display: flex; gap: 8px; } nav .who span { display: none; } nav .who button { margin: 0; white-space: nowrap; }
 }
+
+dialog { max-width: 460px; border: 1px solid var(--border); border-radius: 12px; padding: 20px; background: var(--surface); color: var(--ink); } dialog::backdrop { background: rgba(0, 0, 0, .4); } dialog p { margin: 0 0 16px; }
+fieldset { border: 0; border-top: 1px solid var(--grid); margin: 0 0 12px; padding: 10px 0 0; } legend { padding: 0 8px 0 0; font-weight: 500; }
+.tick { display: flex; gap: 9px; align-items: baseline; padding: 5px 0; } .tick input { flex: none; }
+.field { display: grid; gap: 5px; margin: 6px 0 12px; } .field select { max-width: 260px; }
+.split.even { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } h3 { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
+.bar.pair .track { margin: 2px 0; } .bar.pair .lane { flex: 0 1 calc(100% - 64px); } .bar .fill { flex: none; } .bar.pair .fill { height: 11px; } .bar .fill.k1 { background: var(--s1); } .bar .fill.k2 { background: var(--s2); }
+.rules { padding-left: 22px; } .rules li { padding: 8px 0; } .rules p { margin: 0 0 4px; } textarea { width: 100%; font: inherit; color: inherit; padding: 8px 10px; border: 1px solid var(--axis); border-radius: 6px; background: var(--page); }
+main .card > .row, main .card > div > .row { margin-top: 12px; } textarea { vertical-align: top; }
+@media (max-width: 820px) { .bar.pair { grid-template-columns: minmax(0, 1fr); gap: 2px; } .split.even { grid-template-columns: minmax(0, 1fr); } }

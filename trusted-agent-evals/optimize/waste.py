@@ -188,7 +188,10 @@ def _count_step(steps, s, adapter) -> None:
         return
     # Without a hint, a step is routine only if all it ever does is ask for more reading.
     calls = s["response"]["choices"][0]["message"].get("tool_calls") or []
-    v["routine"] &= bool(calls) and all(adapter.kind(c["function"]["name"]) == "read" for c in calls)
+    v["routine"] &= bool(calls) and all(
+        adapter.kind(c["function"]["name"]) == "read" and c["function"]["name"] not in adapter.domain.delegates
+        for c in calls
+    )
 
 
 def _measure_result(large, tool, text, size) -> None:

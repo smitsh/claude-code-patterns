@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
@@ -11,11 +13,16 @@ import sqlalchemy as sa
 from core.failover import Failover
 from core.platform import Platform
 from core.store import audit, decision, hold, incident, now, outcome, report, run, step, task
+from core.store import rubric as rubric_table
 from core.trace import conversation
+from gate.gate import load_policy
+from graders import rubric
+from optimize import whatif
 from optimize.models import advise
 from sdk.redact import Redactor
 
 DAYS, PAGE = 30, 25
+POLICIES = Path(__file__).parent.parent / "policies"
 LONGEST = 4000  # characters of one message shown in the trace view
 
 
@@ -41,12 +48,17 @@ def _totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def overview(p: Platform) -> dict[str, Any]:
     since = now() - timedelta(days=DAYS)
     day = sa.func.date(run.c.started_at)
+    # A sub-agent's cost belongs to the task it helped with, and it is not a task of its own.
+    whole = run.c.parent_run_id.is_(None)
+
+    def number(what):
+        return sa.func.sum(sa.case((sa.and_(whole, what), 1), else_=0))
+
     rows = p.store.rows(
         sa.select(
-            day.label("day"), run.c.config_id, sa.func.count().label("tasks"), sa.func.sum(run.c.cost).label("cost"),
-            sa.func.count(run.c.passed).label("graded"),
-            sa.func.sum(sa.case((run.c.passed.is_(True), 1), else_=0)).label("passed"),
-            sa.func.count(run.c.severity).label("severe"),
+            day.label("day"), run.c.config_id, number(sa.true()).label("tasks"), sa.func.sum(run.c.cost).label("cost"),
+            number(run.c.passed.is_not(None)).label("graded"), number(run.c.passed.is_(True)).label("passed"),
+            number(run.c.severity.is_not(None)).label("severe"),
         ).where(_live(p), run.c.started_at >= since).group_by(day, run.c.config_id)
     )  # fmt: skip
     active = p.store.registry()["active"]
@@ -227,7 +239,8 @@ def traces(p: Platform, page: int, only: str) -> dict[str, Any]:
         "rows": [
             {"run_id": r["run_id"], "external_id": r["external_id"], "agent_id": r["agent_id"], "config": r["config_id"],
              "at": _utc(r["started_at"]), "calls": calls.get(r["run_id"], 0), "cost": r["cost"],
-             "decision": r["decision"], "passed": r["passed"], "severity": r["severity"]}
+             "decision": r["decision"], "passed": r["passed"], "severity": r["severity"],
+             "helper": r["parent_run_id"] is not None}
             for r in rows[:PAGE]
         ],
     }  # fmt: skip
@@ -244,7 +257,8 @@ def trace(p: Platform, run_id: str) -> dict[str, Any]:
     return {
         "run_id": run_id, "task_id": r["task_id"], "config": r["config_id"], "at": _utc(r["started_at"]),
         "cost": r["cost"], "decision": r["decision"], "passed": r["passed"], "severity": r["severity"],
-        "verified": verified,
+        "verified": verified, "parent": r["parent_run_id"],
+        "helpers": p.store.rows(sa.select(run.c.run_id, run.c.cost).where(run.c.parent_run_id == run_id)),
         "steps": [{k: s[k] for k in keys} for s in steps],
         "messages": [_message(m) for m in conversation(p.store.get_trace(run_id))],
         "stopped": [
@@ -295,3 +309,57 @@ def hold_arguments(p: Platform, hold_id: str) -> dict[str, Any]:
 def audit_log(p: Platform) -> list[dict[str, Any]]:
     rows = p.store.rows(sa.select(audit).order_by(audit.c.id.desc()).limit(200))
     return [{**r, "at": _utc(r["at"])} for r in rows]
+
+
+# -- what if the context were different ----------------------------------------------------
+
+
+@lru_cache(4)
+def _whatif_traces(p: Platform, name: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    traces = whatif.sample(p, name)
+    return traces, whatif.options(p, traces)
+
+
+def whatif_screen(p: Platform) -> dict[str, Any]:
+    name = whatif.default_dataset(p)
+    traces, options = _whatif_traces(p, name)
+    size = len(p.store.dataset_tasks(name))
+    rows = whatif.results(p, load_policy(POLICIES / "dev.yaml"))
+    return {**options, "dataset": name, "dataset_tasks": size, "tests": [{**r, "at": _utc(r["at"])} for r in rows]}
+
+
+def whatif_estimate(p: Platform, change: whatif.Change) -> dict[str, Any]:
+    traces, options = _whatif_traces(p, whatif.default_dataset(p))
+    cfg = whatif.to_config(p, change, options)
+    return {"config": cfg.config_id, "what": cfg.description, **whatif.estimate(traces, cfg, p.catalog)}
+
+
+def whatif_test(p: Platform, change: whatif.Change) -> dict[str, Any]:
+    name = whatif.default_dataset(p)
+    return whatif.start_test(p, whatif.to_config(p, change, _whatif_traces(p, name)[1]), name)
+
+
+# -- rubrics -------------------------------------------------------------------------------
+
+
+def rubrics(p: Platform) -> dict[str, Any]:
+    p.refresh_judge()
+    judges = [g for g in p.adapter.graders() if g.name == "judge"]
+    q = sa.select(rubric_table.c.rubric_id).where(rubric_table.c.domain == p.adapter.name)
+    found = [rubric.get(p, r["rubric_id"]) for r in p.store.rows(q.order_by(rubric_table.c.created_at.desc()))]
+    cited = {t for r in found for c in r["criteria"] for t in c["tasks"]}
+    names = {}
+    if cited:
+        rows = p.store.rows(sa.select(task.c.task_id, task.c.external_id, run.c.run_id)
+                            .join(run, sa.and_(run.c.task_id == task.c.task_id, run.c.kind == "live"))
+                            .where(task.c.task_id.in_(cited)))  # fmt: skip
+        names = {r["task_id"]: {"name": r["external_id"] or r["task_id"][:8], "run_id": r["run_id"]} for r in rows}
+    keys = ("rubric_id", "status", "criteria", "questions", "dropped", "corrected", "model", "created_by", "edited_by",
+            "approved_by")  # fmt: skip
+    in_use = rubric.current(p)
+    return {
+        "models": [n for n, m in p.catalog.models.items() if m.approved_for_customer_data],
+        "judge": bool(judges) and judges[0].accepted(), "judge_set": bool(p.settings.judge_model), "tasks": names,
+        "rubrics": [{**{k: r[k] for k in keys}, "read": len(r["read_tasks"]), "at": _utc(r["created_at"]),
+                     "in_use": bool(in_use) and in_use["rubric_id"] == r["rubric_id"]} for r in found],
+    }  # fmt: skip

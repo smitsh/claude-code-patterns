@@ -100,6 +100,7 @@ class Domain(Strict):
     required_fields: str | None = None  # key holding fields that must match the verified ones
     severe: list[Severe] = []
     write_needs_decision: dict[str, list[str]] = {}
+    delegates: list[str] = ["task"]  # tools that hand work to a sub-agent; "task" is the Deep Agents name
     attacks: list[AttackCase] = []
     guards: list[Guard] = []
     routine_steps: list[str] = []  # steps to treat as lookups or extraction in the waste report
@@ -161,6 +162,8 @@ class DomainAdapter:
         from replay.sandbox import call_key
 
         spec = self._tools.get(tool)
+        if spec is None and tool in self.domain.delegates:
+            return "read"  # in a replay its answer has to come from the record; making one up would mislead
         for c in task.snapshot:
             if call_key(c["tool"], c["args"], spec) == call_key(tool, args, spec):
                 return c["result"]

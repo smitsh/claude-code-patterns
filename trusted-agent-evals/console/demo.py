@@ -193,6 +193,12 @@ class Traffic:
         self.token, self.seed = token, int(time.time()) % 10**6 + 100
         self.pool = ThreadPoolExecutor(12)
 
+    def replay(self, settings: Settings) -> None:
+        """What `agenteval worker` does in a real deployment."""
+        from replay.evaluate import work
+
+        threading.Thread(target=lambda: work(Platform(settings), None, 3), daemon=True, name="demo-replay").start()
+
     def set_outage(self, provider: str, down: bool) -> None:
         (self.outages.add if down else self.outages.discard)(provider)
 

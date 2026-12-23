@@ -33,16 +33,20 @@ def promote(store: Store, adapter: Adapter, idle_s: float = 600) -> int:
 
 
 def add_outcomes(store: Store, adapter: Adapter, rows: Iterable[dict[str, Any]], source: str) -> dict[str, int]:
-    """Each row: task_id or external_id, label, verified_by. Live runs are graded at once."""
+    """Each row: task_id or external_id, label, verified_by, and optionally note (why, in the expert's words).
+    Live runs are graded at once."""
     counts = {"matched": 0, "unmatched": 0}
     for row in rows:
         if adapter.domain.decision not in row["label"]:
             raise Refused(f"an outcome needs a verified {adapter.domain.decision!r}")
         where = task.c.task_id == row["task_id"] if row.get("task_id") else task.c.external_id == row["external_id"]
         ids = [r["task_id"] for r in store.rows(sa.select(task.c.task_id).where(where, task.c.domain == adapter.name))]
+        # The verified decision is about the whole task. A sub-agent that decided nothing is not graded by it.
+        helpers = sa.select(run.c.task_id).where(run.c.parent_run_id.is_not(None), run.c.decision.is_(None))
+        ids = [t for t in ids if t not in {r["task_id"] for r in store.rows(helpers.where(run.c.task_id.in_(ids)))}]
         counts["matched" if ids else "unmatched"] += 1
         for t in ids:
-            store.set_outcome(t, row["label"], source, row["verified_by"])
+            store.set_outcome(t, row["label"], source, row["verified_by"], note=_note(store, adapter, row))
             grade_task_live(store, adapter, t)
     return counts
 
@@ -69,9 +73,14 @@ def import_tasks(store: Store, adapter: Adapter, rows: Iterable[dict[str, Any]],
         store.add_task(task_id, adapter.name, redact(record), row.get("agent_id"), external,
                        datetime.fromisoformat(at) if at else None)  # fmt: skip
         if row.get("outcome"):
-            store.set_outcome(task_id, redact(row["outcome"]), source, row.get("verified_by", "unknown"))
+            store.set_outcome(task_id, redact(row["outcome"]), source, row.get("verified_by", "unknown"),
+                              note=_note(store, adapter, row))  # fmt: skip
         n += 1
     return n
+
+
+def _note(store: Store, adapter: Adapter, row: dict[str, Any]) -> str | None:
+    return row.get("note") and Redactor(store.cipher, adapter.personal_fields).record({"note": row["note"]})["note"]
 
 
 def _messages(row: dict[str, Any]) -> list[dict[str, Any]]:

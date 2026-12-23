@@ -54,13 +54,27 @@ class Platform:
         self.catalog = Catalog.model_validate(yaml.safe_load(Path(settings.catalog).read_text()))
         self.adapter: DomainAdapter = open_adapter(settings.domain, self.store)
         self.transport = Transport()
-        if settings.judge_model:
-            from graders.judge import JudgeGrader
+        self.refresh_judge()
 
-            rubric = Path(settings.judge_rubric).read_text()
-            self.adapter.extra_graders.append(
-                JudgeGrader(self.store, self.catalog, self.transport, settings.judge_model, rubric)
-            )
+    def refresh_judge(self) -> None:
+        """Use JUDGE_RUBRIC if it is set, and otherwise the rubric that was approved last."""
+        if not self.settings.judge_model:
+            return
+        from graders import rubric
+        from graders.judge import JudgeGrader
+
+        approved = None if self.settings.judge_rubric else rubric.current(self)
+        if self.settings.judge_rubric:
+            text = Path(self.settings.judge_rubric).read_text()
+        elif approved:
+            text = rubric.as_text(approved["criteria"])
+        else:
+            self.adapter.extra_graders = []
+            return
+        self.adapter.extra_graders = [
+            JudgeGrader(self.store, self.catalog, self.transport, self.settings.judge_model, text,
+                        not_for_calibration=approved["read_tasks"] if approved else None)
+        ]  # fmt: skip
 
     @property
     def simulated(self) -> bool:

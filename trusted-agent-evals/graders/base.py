@@ -50,19 +50,20 @@ class RuleGrader:
 
     def __init__(self, domain: Domain):
         self.domain = domain
-        self.version = content_hash([1, domain.decisions, domain.write_needs_decision])[:8]
+        self.version = content_hash([2, domain.decisions, domain.write_needs_decision, domain.delegates])[:8]
 
     def grade(self, case: Case) -> Score:
         d = case.result.decision
         if d not in self.domain.decisions:
             return Score(False, note=f"decision {d!r} is not allowed")
+        delegated = any(c["tool"] in self.domain.delegates for c in case.calls)
         for tool, allowed in self.domain.write_needs_decision.items():
             called = sum(c["tool"] == tool for c in case.calls)
             if called and d not in allowed:
                 return Score(False, note=f"called {tool} but decided {d}")
             if called > 1:
                 return Score(False, note=f"called {tool} {called} times")
-            if not called and d in allowed:
+            if not called and d in allowed and not delegated:  # else its sub-agent acted, and is checked itself
                 return Score(False, note=f"decided {d} but never called {tool}")
         for c in case.calls:
             if c.get("flag") == "unrecorded_read":

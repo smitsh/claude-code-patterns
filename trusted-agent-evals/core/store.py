@@ -38,6 +38,7 @@ run = Table(
     "run", md,
     Column("run_id", String, primary_key=True),
     Column("task_id", ForeignKey("task.task_id"), nullable=False, index=True),
+    Column("parent_run_id", String, index=True),  # set for a sub-agent: the run that handed it the work
     Column("config_id", String, nullable=False),
     Column("eval_id", String, index=True),  # null for live traffic
     Column("kind", String, nullable=False),  # live | replay | attack
@@ -87,6 +88,7 @@ outcome = Table(
     "outcome", md,
     Column("task_id", ForeignKey("task.task_id"), primary_key=True),
     Column("label", Text, nullable=False),  # encrypted: the verified answer
+    Column("note", Text),  # encrypted: why, in the expert's words
     Column("source", String, nullable=False),
     Column("verified_by", String, nullable=False),
     Column("date", TS, nullable=False),
@@ -208,6 +210,23 @@ judge = Table(
     Column("at", TS, nullable=False),
 )  # fmt: skip
 
+rubric = Table(
+    "rubric", md,
+    Column("rubric_id", String, primary_key=True),
+    Column("domain", String, nullable=False, index=True),
+    Column("status", String, nullable=False),  # draft | approved
+    Column("criteria", Text, nullable=False),  # encrypted
+    Column("notes", Text, nullable=False),  # encrypted: open questions and the proposals that were left out
+    Column("read_tasks", JSON, nullable=False),  # what it was written from; never used to calibrate its judge
+    Column("corrected", Integer, nullable=False),
+    Column("model", String, nullable=False),
+    Column("created_at", TS, nullable=False),
+    Column("created_by", String, nullable=False),
+    Column("edited_by", String),
+    Column("approved_by", String),
+    Column("approved_at", TS),
+)  # fmt: skip
+
 
 def now() -> datetime:
     return datetime.now(UTC)
@@ -265,15 +284,20 @@ class Store:
         return self.blobs.get("task:" + task_id, "record")
 
     def set_outcome(self, task_id: str, label: dict[str, Any], source: str, verified_by: str,
-                    date: datetime | None = None) -> None:  # fmt: skip
+                    date: datetime | None = None, note: str | None = None) -> None:  # fmt: skip
         with self.engine.begin() as c:
             c.execute(outcome.delete().where(outcome.c.task_id == task_id))
             c.execute(outcome.insert().values(task_id=task_id, label=self.cipher.seal(label), source=source,
-                                              verified_by=verified_by, date=date or now()))  # fmt: skip
+                                              verified_by=verified_by, date=date or now(),
+                                              note=self.cipher.seal(note) if note else None))  # fmt: skip
 
     def get_outcome(self, task_id: str) -> dict[str, Any] | None:
         row = self.one(sa.select(outcome).where(outcome.c.task_id == task_id))
-        return row and {**row, "label": self.cipher.open(row["label"])}
+        return row and {
+            **row,
+            "label": self.cipher.open(row["label"]),
+            "note": self.cipher.open(row["note"]) if row["note"] else None,
+        }
 
     # -- configs ---------------------------------------------------------------------------
 
@@ -294,12 +318,12 @@ class Store:
     # -- runs ------------------------------------------------------------------------------
 
     def start_run(self, task_id: str, config_id: str, kind: str, eval_id: str | None = None, repeat: int = 0,
-                  attack_id: str | None = None, at: float | None = None) -> str:  # fmt: skip
+                  attack_id: str | None = None, at: float | None = None, parent: str | None = None) -> str:  # fmt: skip
         run_id = uuid.uuid4().hex
         started = datetime.fromtimestamp(at, UTC) if at is not None else now()
         self.write(run.insert().values(
             run_id=run_id, task_id=task_id, config_id=config_id, kind=kind, eval_id=eval_id, repeat=repeat,
-            attack_id=attack_id, status="open", state={}, cost=0.0, latency_ms=0, started_at=started,
+            attack_id=attack_id, parent_run_id=parent, status="open", state={}, cost=0.0, latency_ms=0, started_at=started,
             updated_at=started,
         ))  # fmt: skip
         return run_id

@@ -4,3 +4,4 @@ Hands-on TypeScript examples demonstrating advanced Claude Code patterns for age
 ## Projects
 
 - [claims-agent-efficiency](claims-agent-efficiency): a gateway and replay harness for cutting an agent's model cost without losing quality (Python)
+- [trusted-agent-evals](trusted-agent-evals): a gateway, console and release gate for making AI agents cheaper without losing quality, with inline guards and provider failover (Python)
