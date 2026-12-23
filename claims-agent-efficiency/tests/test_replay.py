@@ -5,7 +5,7 @@ import pytest
 from data.import_claims import import_claims
 from data.redact import Redactor
 from eval import review
-from eval.report import build_report, to_markdown
+from eval.report import _severe_check, build_report, to_markdown
 from gateway.app import activate_config
 from gateway.config import Config
 from gateway.store import Conflict
@@ -146,6 +146,7 @@ def test_only_a_passing_holdout_run_can_go_live(loaded, monkeypatch):
         activate_config(loaded.gateway, "context-v1", r["replay_id"])
     monkeypatch.setattr("eval.report.MIN_PAIRS", 4)
     monkeypatch.setattr("eval.report.MARGIN", 0.9)
+    monkeypatch.setattr("eval.report.SEVERE_MARGIN", 0.9)
     with pytest.raises(Conflict):
         activate_config(loaded.gateway, "routing-v1", r["replay_id"])  # proof for another config
     activate_config(loaded.gateway, "context-v1", r["replay_id"])
@@ -197,7 +198,7 @@ def test_severe_errors_wait_for_blind_review(loaded):
     for q in queue:  # the adjuster decides that the reference answers were wrong
         review.submit(loaded.store, r["replay_id"], q["claim_id"], "kim", True, True, "both fine")
     done = build_report(loaded.store, r["replay_id"])
-    assert done["checks"]["severe_errors"]["result"] == "pass" and not done["regressions"]
+    assert done["severe"]["appeared"] == 0 and not done["regressions"]
     with pytest.raises(Conflict):
         review.submit(loaded.store, r["replay_id"], bad[0], "lee", True, True, "")
 
@@ -215,3 +216,12 @@ def test_a_released_config_cannot_change(local):
     edited = local.configs["context-v1"].model_copy(update={"description": "sneaky"})
     with pytest.raises(RuntimeError, match="add a new version"):
         local.store.sync_configs({"context-v1": edited}, "baseline")
+
+
+@pytest.mark.parametrize(
+    "appeared,resolved,awaiting,result",
+    [(1, 0, [], "pass"), (4, 3, [], "pass"), (12, 1, [], "fail"), (1, 0, ["c"], "pending")],
+)
+def test_severe_rule_tolerates_noise_but_not_a_real_increase(appeared, resolved, awaiting, result):
+    severe = {"awaiting_review": awaiting, "counts": {}, "appeared": appeared, "resolved": resolved}
+    assert _severe_check(severe, 2000)["result"] == result

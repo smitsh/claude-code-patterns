@@ -1,6 +1,6 @@
 """Redact past claims, split them into tuning and holdout sets, and store them for replay.
 
-    python -m data.import_claims claims.jsonl [--tuning 300] [--holdout 1000] [--holdout-set holdout]
+    python -m data.import_claims claims.jsonl [--tuning 300] [--holdout 2000] [--holdout-set holdout]
 
 One JSON object per line:
     claim_id   str
@@ -71,7 +71,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("file", type=Path)
     p.add_argument("--tuning", type=int, default=300)
-    p.add_argument("--holdout", type=int, default=1000)
+    p.add_argument("--holdout", type=int, default=2000)
     p.add_argument("--holdout-set", default="holdout", help="holdout-2, ... for a fresh set of unseen claims")
     a = p.parse_args()
     records = [json.loads(line) for line in a.file.read_text().splitlines() if line.strip()]

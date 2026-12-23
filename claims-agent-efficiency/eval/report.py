@@ -10,6 +10,10 @@ from gateway.store import Store, is_holdout
 
 MIN_REDUCTION = 0.30
 MARGIN = 0.02
+# Severe errors: the upper 95% bound on their increase must stay under half a point. At 0.3% severe errors
+# per config, 2,000 pairs pass an identical config 83% of the time and one 0.5 points worse about 4%.
+# Change this only before a holdout run, never after seeing one.
+SEVERE_MARGIN = 0.005
 MIN_PAIRS = 800  # what the plan's power calculation needs; 1,000 are run to leave room
 
 
@@ -56,7 +60,7 @@ def build_report(store: Store, replay_id: str) -> dict[str, Any] | None:
             f"{reduction:.1%} cut, {MIN_REDUCTION:.0%} needed" if reduction is not None else "no successes",
         ),
         "non_inferiority": _check(bound > -MARGIN, f"lower bound {bound * 100:+.2f} points, above -2.00 needed"),
-        "severe_errors": _severe_check(severe),
+        "severe_errors": _severe_check(severe, n),
     }
     results = {c["result"] for c in checks.values()}
     gate = "fail" if "fail" in results else "pending_review" if "pending" in results else "pass"
@@ -133,17 +137,19 @@ def _severe(usable) -> dict[str, Any]:
         "counts": kinds,
         "new_cases": new,
         "awaiting_review": awaiting,
+        "appeared": appeared,
+        "resolved": resolved,
         "chance_if_configs_equal": stats.sign_test(appeared, resolved),
     }
 
 
-def _severe_check(severe: dict[str, Any]) -> dict[str, str]:
+def _severe_check(severe: dict[str, Any], n: int) -> dict[str, str]:
     if severe["awaiting_review"]:
         return {"result": "pending", "detail": f"{len(severe['awaiting_review'])} new cases need an adjuster"}
-    worse = [k for k, v in severe["counts"].items() if v["candidate"] > v["baseline"]]
+    worst = -stats.lower_bound(severe["resolved"], severe["appeared"], n)
     detail = ", ".join(f"{k} {v['baseline']} -> {v['candidate']}" for k, v in severe["counts"].items())
-    detail += f"; an equal config would look this bad {severe['chance_if_configs_equal']:.0%} of the time"
-    return _check(not worse, detail)
+    detail += f"; increase at most {worst * 100:.2f} points, under {SEVERE_MARGIN * 100:.2f} needed"
+    return _check(worst < SEVERE_MARGIN, detail)
 
 
 def _steps(steps: list[dict[str, Any]], pairs) -> dict[str, Any]:

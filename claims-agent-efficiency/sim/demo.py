@@ -1,6 +1,6 @@
 """Run weeks 1-5 of the plan, then activation, on synthetic claims.
 
-    python -m sim.demo                 # 300 tuning + 1,000 holdout claims, a few minutes
+    python -m sim.demo                 # 300 tuning + 2,000 holdout claims, several minutes
     python -m sim.demo --tuning 40 --holdout 100
 
 Reports go to reports/. Claims, models, error rates and adjuster reviews are all simulated.
@@ -69,7 +69,8 @@ def simulate_reviews(store: Store, replay_id: str) -> int:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--tuning", type=int, default=300)
-    p.add_argument("--holdout", type=int, default=1000)
+    p.add_argument("--holdout", type=int, default=2000)
+    p.add_argument("--seed", type=int, default=1, help="a new seed gives claims no earlier run has seen")
     p.add_argument("--processes", type=int, default=os.cpu_count() or 1)
     p.add_argument("--out", type=Path, default=ROOT / "reports")
     a = p.parse_args()
@@ -87,7 +88,7 @@ def run(a: argparse.Namespace, db_url: str, blob_dir: str) -> None:
     store = local.store
     print(
         "week 1:",
-        import_claims(store, [make_claim(i) for i in range(a.tuning + a.holdout)], a.tuning, a.holdout),
+        import_claims(store, [make_claim(i, a.seed) for i in range(a.tuning + a.holdout)], a.tuning, a.holdout),
     )
 
     def replay(claim_set: str, version: str) -> dict:
@@ -129,7 +130,7 @@ def run(a: argparse.Namespace, db_url: str, blob_dir: str) -> None:
     if best != FALLBACK:
         # The plan's fallback for a small model that fails the gate. The first holdout set has been
         # seen, so this needs claims nobody has looked at.
-        fresh = [make_claim(i) for i in range(a.tuning + a.holdout, a.tuning + 2 * a.holdout)]
+        fresh = [make_claim(i, a.seed) for i in range(a.tuning + a.holdout, a.tuning + 2 * a.holdout)]
         import_claims(store, fresh, 0, a.holdout, "holdout-2")
         final_test(replay, local, FALLBACK, "holdout-2")
 
