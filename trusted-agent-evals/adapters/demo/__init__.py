@@ -1,6 +1,9 @@
 from pathlib import Path
 
 from adapters.base import DomainAdapter, load_domain
+from adapters.demo.scenario import scenario
+
+__all__ = ["adapter", "scenario"]
 
 
 class DemoAdapter(DomainAdapter):

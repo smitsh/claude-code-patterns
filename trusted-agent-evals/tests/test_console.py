@@ -4,8 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from adapters.demo.data import make_ticket
+from adapters.demo.scenario import outcome_row
 from console.app import create_console, new_user
-from console.demo import outcome_row
 from core.store import audit, hold, run
 from replay.capture import add_outcomes
 

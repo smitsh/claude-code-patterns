@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from adapters.demo.agent import run_agent
 from adapters.demo.data import make_ticket
 from adapters.demo.model import ERRORS
-from console.demo import ticket_tools
+from adapters.demo.scenario import ticket_tools
 from core.config import Config
 from core.platform import Platform, Settings
 from core.store import md

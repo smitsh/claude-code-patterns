@@ -6,6 +6,7 @@ import argparse
 import json
 import random
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -60,14 +61,31 @@ def cmd_run(p: Platform, a) -> None:
 
 
 def cmd_worker(p: Platform, a) -> None:
+    from optimize.modelday import check
     from replay.evaluate import work
 
     while True:
+        if p.settings.model_day_budget > 0 and not a.once:
+            check(p)
         p.refresh_judge()  # a rubric may have been approved in the console since
         work(p, a.run)
         if a.once:
             return
         time.sleep(2)
+
+
+def cmd_model_day(p: Platform, a) -> None:
+    from optimize import modelday
+
+    if a.model:
+        ids = [modelday.start(p, a.model, "asked", a.processes)]
+    else:
+        ids = modelday.check(p, a.processes)
+        if not ids:
+            print("no new model and no changed price since the last look")
+    for d in modelday.listing(p):
+        if d["day_id"] in ids:
+            print(f"{d['model']}: {d['record'].get('verdict', d['status'])}. {d['record'].get('why', '')}")
 
 
 def cmd_gate(p: Platform, a) -> int:
@@ -203,11 +221,18 @@ def cmd_serve(p: Platform, a) -> None:
 
     if a.what == "gateway":
         app = p.gateway()[0]
+        threading.Thread(target=_follow_catalog, args=(p,), daemon=True).start()
     else:
         from console.app import create_console, load_users
 
         app = create_console(p, load_users(p.settings.console_users), secure=not a.insecure_cookie)
     uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
+
+
+def _follow_catalog(p: Platform) -> None:
+    while True:
+        time.sleep(30)
+        p.reload_catalog()
 
 
 def cmd_user(a) -> None:
@@ -219,7 +244,7 @@ def cmd_user(a) -> None:
 def cmd_demo(a) -> None:
     from console.demo import main
 
-    main(Path(a.folder), a.port, a.processes, a.quick)
+    main(Path(a.folder), a.port, a.processes, a.quick, a.domain)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -238,6 +263,8 @@ def parser() -> argparse.ArgumentParser:
     jobs = arg("--processes", "-j", type=int, default=1)
     add("demo", cmd_demo, "Fill a folder with simulated data and open the console",
         arg("--folder", default="demo-data"), arg("--port", type=int, default=8700), arg("-j", "--processes", type=int, default=4),
+        arg("--domain", default="demo", choices=["demo", "lending", "prior_auth", "it_support"],
+            help="which simulated industry; demo is refunds"),
         arg("--quick", action="store_true", help="a tenth of the tasks; the gate will ask for more"), standalone=True)  # fmt: skip
     add("serve", cmd_serve, "Run the gateway or the console", arg("what", choices=["gateway", "console"]),
         arg("--host", default="127.0.0.1"), arg("--port", type=int, default=8000),
@@ -255,6 +282,7 @@ def parser() -> argparse.ArgumentParser:
     add("run", cmd_run, "Replay a dataset with a config and print the run id", arg("--dataset", required=True),
         arg("--config", required=True, help="as-is, a config id, or a YAML file"),
         arg("--repeats", type=int, default=3), jobs, arg("--force", action="store_true"))  # fmt: skip
+    add("model-day", cmd_model_day, "Test what is new in the catalog on past work", arg("--model"), jobs)
     add("worker", cmd_worker, "Work through queued replays", arg("--run"), arg("--once", action="store_true"))
     add("gate", cmd_gate, "Compare two runs; exits with 1 when the change is blocked", arg("--baseline", required=True),
         arg("--candidate", required=True), arg("--policy", default=str(POLICIES / "default.yaml")), arg("--json"))  # fmt: skip

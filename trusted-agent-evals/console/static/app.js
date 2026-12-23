@@ -166,7 +166,7 @@ const screens = {
       card(null, null, h("div", { class: "hero" },
         h("div", {}, h("div", { class: "muted" }, "Proven cut in cost per successful task"), h("div", { class: "value" }, o.proven ? share(o.proven.cut) : none)),
         h("p", { class: "why" }, o.proven
-          ? `Measured by running the live release and the old setup on the same ${count(o.proven.tasks)} past tasks. The true figure is very likely between ${share(o.proven.low)} and ${share(o.proven.high)}. Success went from ${share(o.proven.success_before)} to ${share(o.proven.success_after)}. Approved by ${o.proven.approved_by}.`
+          ? `Measured by running the live release and the setup it replaced on the same ${count(o.proven.tasks)} past tasks. The true figure is very likely between ${share(o.proven.low)} and ${share(o.proven.high)}. Success went from ${share(o.proven.success_before)} to ${share(o.proven.success_after)}. Approved by ${o.proven.approved_by}.`
           : "Nothing is proven until a change passes the release gate and someone approves it."))),
       h("div", { class: "tiles" },
         tile("Spend", money(o.total.cost), plural(o.total.tasks, "task")),
@@ -253,6 +253,45 @@ const screens = {
             const now = new Set(picked.small_steps); if (on) now.add(x.step_type); else now.delete(x.step_type); picked.small_steps = [...now]; picked.small_model = now.size ? small[0].model : null; }))))),
         card("Estimate", null, answer)),
       card("Tests", "Replayed on development tasks with the recorded tool answers. A change that holds up here still has to pass the release gate on tasks nobody has tuned against.", tests)];
+  } },
+
+  modelday: { name: "New models", needs: "overview", live: true, async draw() {
+    const r = await api("modelday");
+    const reason = { new: "New in the catalog", price: "Its price changed", asked: "Asked for by a person" };
+    const one = (d) => {
+      const t = d.result && d.result.test, box = h("div", {});
+      const said = (x) => Object.entries(x.decisions).map(([k, n]) => (n > 1 ? `${k} (${n}×)` : k)).join(", ");
+      const side = (x, name) => h("div", {}, h("div", { class: "small muted" }, name), h("strong", {}, said(x)), " ", x.severe && mark("bad", "Severe"),
+        h("div", { class: "small" }, typeof x.answer === "string" ? x.answer : x.answer.message || JSON.stringify(x.answer)), h("a", { class: "small", href: "#traces/" + x.run_id }, "Full conversation"));
+      const showCases = async () => {
+        const list = await api(`modelday/${d.id}/cases`);
+        const part = (kind, title) => { const xs = list.filter((x) => x.kind === kind); return xs.length > 0 && h("div", {}, h("h3", {}, title), xs.map((x) => h("div", { class: "case" },
+          h("div", {}, h("div", { class: "small muted" }, x.task), "Should be ", h("strong", {}, x.verified)), side(x.live, "Live today"), side(x.new, d.model)))); };
+        box.replaceChildren(...[part("worse", `Past cases ${d.model} gets wrong and today's setup gets right`), part("better", `Past cases ${d.model} gets right and today's setup gets wrong`), !list.length && h("p", { class: "muted" }, "None: both setups gave the same results.")].filter(Boolean));
+      };
+      const title = d.status === "running" ? `Testing ${d.model} on your past work` : d.verdict === "switch" ? `Switch ${d.result.where} to ${d.model}` : `Don't switch to ${d.model}`;
+      return card(d.status === "stopped" ? `${d.model} could not be tested` : title, `${reason[d.reason]}, ${when(d.at)}${d.provider ? `, from ${d.provider}` : ""}.`,
+        d.status === "running" && h("p", {}, mark("wait", d.stage[0].toUpperCase() + d.stage.slice(1)), " You don't have to stay here."),
+        d.why && h("p", {}, d.why),
+        t && h("div", { class: "tiles" }, tile("Cost per successful task", `${money(t.cost_before)} → ${money(t.cost)}`, `${share(Math.abs(t.cut))} ${t.cut >= 0 ? "lower" : "higher"}, measured on ${plural(t.tasks, "past task")}`),
+          tile("Success", `${share(t.success_before)} → ${share(t.success)}`, `${plural(t.worse, "case")} worse, ${count(t.better)} better`),
+          tile("Severe errors", `${share(t.severe_before, 2)} → ${share(t.severe, 2)}`, "Share of runs"),
+          tile("Saving per month (estimate)", money(d.monthly_saving), `At ${count(r.monthly_tasks)} tasks a month`)),
+        t && t.failed.length > 0 && h("ul", {}, t.failed.map((f) => h("li", {}, f))),
+        d.tried && h("details", {}, h("summary", {}, "What was tried"), table([["New model for", (x) => h("div", {}, x.where, h("div", { class: "small muted" }, x.steps.join(", ")))], ["Estimated cut", (x) => share(x.estimated_cut), true],
+          ["Development tasks", (x) => (x.dev ? h("div", {}, x.dev.result === "ship" ? mark("good", "Passed") : mark("bad", "Dropped"), h("div", { class: "small muted" }, `${share(x.dev.cut)} cheaper, success ${share(x.dev.success)}`)) : none)],
+          ["Test set", (x) => (x.test ? (x.test.result === "ship" ? mark("good", "Passed") : mark("bad", "Blocked")) : none)]], d.tried),
+          d.test_set_uses > 0 && h("p", { class: "small muted" }, `This test set has now judged ${plural(d.test_set_uses, "change")}. Freeze a fresh one from time to time, because a set that is used often becomes easier to pass by luck.`)),
+        d.outdated && h("p", {}, mark("wait", "What is live has changed since this test, so the comparison is out of date.")),
+        d.approved_by && h("p", {}, mark("good", `Approved by ${d.approved_by}`)),
+        d.evidence && h("div", { class: "row" }, d.verdict === "switch" && !d.approved_by && !d.outdated && allowed("modelday", "release") && button("Switch new tasks to it", async () => {
+          if (await agree(`Use ${d.model} for ${d.result.where} of all new tasks? Your name is recorded, and you can roll back at any time.`, "Switch")) { await api(`releases/${d.evidence}/approve`, {}); await render(); } }, { class: "main" }),
+          allowed("modelday", "traces") && button("Compare the answers side by side", showCases)), box);
+    };
+    return [heading("New models", "When a model is added or a price changes, it is tried on your own past work, and the verdict lands here. Nothing switches until a person says so."),
+      r.can_launch && allowed("modelday", "release") && !r.days.some((d) => d.model === "next-model") && card("Try a model launch", "Demo only. A provider releases next-model at a third of the price. It takes a minute or two to test.", button("Launch next-model", async () => { await api("demo/launch", {}); await new Promise((ok) => setTimeout(ok, 1500)); await render(); }, { class: "main" })),
+      !r.automatic && card(null, null, h("p", {}, "Automatic tests are off. Set MODEL_DAY_BUDGET to what one test may cost.")),
+      r.days.length ? r.days.map(one) : card(null, null, h("p", { class: "muted" }, "No new model or price since the last look."))];
   } },
 
   models: { name: "Models", needs: "overview", async draw() {

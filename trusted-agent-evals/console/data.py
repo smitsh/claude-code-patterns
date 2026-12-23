@@ -17,7 +17,7 @@ from core.store import rubric as rubric_table
 from core.trace import conversation
 from gate.gate import load_policy
 from graders import rubric
-from optimize import whatif
+from optimize import modelday, whatif
 from optimize.models import advise
 from sdk.redact import Redactor
 
@@ -337,6 +337,31 @@ def whatif_estimate(p: Platform, change: whatif.Change) -> dict[str, Any]:
 def whatif_test(p: Platform, change: whatif.Change) -> dict[str, Any]:
     name = whatif.default_dataset(p)
     return whatif.start_test(p, whatif.to_config(p, change, _whatif_traces(p, name)[1]), name)
+
+
+# -- new model day -------------------------------------------------------------------------
+
+
+def model_day(p: Platform) -> dict[str, Any]:
+    p.reload_catalog()
+    monthly = overview(p)["monthly_tasks"]
+    active = p.store.registry()["active"] or "as-is"
+    out = []
+    for d in modelday.listing(p):
+        r = d["record"]
+        row = {"id": d["day_id"], "model": d["model"], "reason": d["reason"], "status": d["status"], "at": _utc(d["at"]),
+               "finished_at": _utc(d["finished_at"]), **r, "approved_by": None}  # fmt: skip
+        m = p.catalog.models.get(d["model"])
+        row["provider"] = m and m.provider
+        best = next((t for t in r.get("tried", []) if t.get("test")), None)
+        if best:
+            won = p.store.one(sa.select(decision.c.approved_by).where(decision.c.decision_id == r["evidence"]))
+            row |= {"result": best, "approved_by": won and won["approved_by"],
+                    "monthly_saving": (best["test"]["cost_before"] - best["test"]["cost"]) * monthly,
+                    "outdated": r["live"] != active and r.get("best") != active}  # fmt: skip
+        out.append(row)
+    return {"days": out, "monthly_tasks": monthly, "automatic": p.settings.model_day_budget > 0,
+            "budget": p.settings.model_day_budget}  # fmt: skip
 
 
 # -- rubrics -------------------------------------------------------------------------------

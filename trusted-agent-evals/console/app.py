@@ -22,6 +22,7 @@ from gate.gate import approve, rollback
 from gateway.guard import decide_hold
 from graders import rubric
 from graders.rubric import Criterion
+from optimize import modelday
 from optimize.whatif import Change
 
 ROLES = {
@@ -208,6 +209,15 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
             demo.replay(p.settings)
         return started
 
+    @app.get("/api/modelday")
+    def model_day(user: Annotated[User, may("overview")]):
+        return data.model_day(p) | {"can_launch": demo is not None}
+
+    @app.get("/api/modelday/{day_id}/cases")
+    def model_day_cases(day_id: str, user: Annotated[User, may("traces")]):
+        log(user, "viewed new-model cases", day_id)
+        return modelday.cases(p, day_id)
+
     # -- rubrics, written from customer content -------------------------------------------
 
     @app.get("/api/rubrics")
@@ -271,6 +281,7 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
 
     @app.post("/api/releases/{decision_id}/approve")
     def release(decision_id: str, user: Annotated[User, may("release")]):
+        p.reload_catalog()
         live = approve(p.store, decision_id, user.name)
         log(user, "approved release", f"{decision_id} ({live})")
         return {"live": live}
@@ -292,6 +303,12 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
         return data.audit_log(p)
 
     if demo:
+
+        @app.post("/api/demo/launch")
+        def launch(user: Annotated[User, may("release")]):
+            demo.launch(p.settings)
+            log(user, "simulated a model launch")
+            return {}
 
         @app.post("/api/demo/outage")
         def outage(body: Outage, user: Annotated[User, may("release")]):

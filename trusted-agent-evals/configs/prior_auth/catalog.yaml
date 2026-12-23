@@ -1,0 +1,20 @@
+# Prices are USD per million tokens and are invented for the demo. sim: models never leave the machine.
+# Set approved_for_customer_data only once legal and security have cleared the provider.
+models:
+  large-model:
+    base_url: sim:prior_auth
+    provider: provider-a
+    approved_for_customer_data: true
+    backups: [large-model-b]
+    prices: {input: 3.00, cached: 0.30, output: 15.00}
+  large-model-b:
+    base_url: sim:prior_auth
+    provider: provider-b
+    approved_for_customer_data: true
+    prices: {input: 3.50, cached: 0.35, output: 16.00}
+  small-model:
+    base_url: sim:prior_auth
+    provider: provider-c
+    size: small
+    approved_for_customer_data: true
+    prices: {input: 0.40, cached: 0.10, output: 1.60}

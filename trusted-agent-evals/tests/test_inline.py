@@ -10,7 +10,7 @@ from adapters.base import Condition, Guard
 from adapters.demo.agent import TOOLS
 from adapters.demo.data import make_ticket
 from adapters.demo.model import ERRORS
-from console.demo import ticket_tools
+from adapters.demo.scenario import ticket_tools
 from core.config import Config
 from core.store import Refused, hold, incident, registry, step
 from gateway.guard import decide_hold

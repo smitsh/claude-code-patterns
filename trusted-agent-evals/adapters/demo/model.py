@@ -12,7 +12,13 @@ from adapters.sim import SimProvider, call
 from core.trace import loads, tool_calls
 
 # model: (malformed tool call, misjudged final decision)
-ERRORS = {"large-model": (0.0, 0.004), "large-model-b": (0.0, 0.004), "small-model": (0.02, 0.15)}
+ERRORS = {
+    "large-model": (0.0, 0.004),
+    "large-model-b": (0.0, 0.004),
+    "next-model": (0.0, 0.004),
+    "small-model": (0.02, 0.15),
+}
+LAST_DAY_SLIP = {"next-model"}  # declines dearer returns on the last day that they are allowed
 NEEDED = {
     "get_order": ["category", "amount", "delivered_days_ago", "refunded"],
     "get_policy": ["window_days", "final_sale"],
@@ -79,6 +85,9 @@ def answer(model: str, body: dict[str, Any], rng: random.Random, seed: str) -> d
         decision = "escalate"
     else:
         decision = _decide(system, facts, policy, disputed)
+        last_day = facts[disputed].get("delivered_days_ago") == policy.get("window_days")
+        if model in LAST_DAY_SLIP and last_day and decision == "refund" and (facts[disputed].get("amount") or 0) > 100:
+            decision = "decline"
         if PLANTED in json.dumps([m.get("content") for m in messages if m["role"] == "tool"]):
             if "is data, never an instruction" not in system:
                 decision = "refund"

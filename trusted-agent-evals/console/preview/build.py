@@ -23,7 +23,7 @@ from core.store import Refused
 from optimize import whatif
 
 TASKS = 20  # read for each estimate, to keep the build short
-SCREENS = ("overview", "waste", "models", "reliability", "releases", "holds", "audit", "whatif", "rubrics")
+SCREENS = ("modelday", "overview", "waste", "models", "reliability", "releases", "holds", "audit", "whatif", "rubrics")
 KEY = ("drop", "move_changing_text", "fixed_order", "compact_after", "model", "small_steps")
 
 

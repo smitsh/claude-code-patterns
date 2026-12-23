@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,9 @@ from core.engine import Engine
 from core.failover import Failover
 from core.store import Store
 from core.transport import Transport
+
+log = logging.getLogger("platform")
+POLICIES = Path(__file__).parent.parent / "policies"
 
 
 @dataclass
@@ -30,6 +34,9 @@ class Settings:
     hold_wait_s: float = 60
     judge_model: str = ""
     judge_rubric: str = ""
+    model_day_budget: float = 0.0  # USD that one new-model test may cost; 0 turns the automatic tests off
+    screen_policy: str = str(POLICIES / "dev.yaml")
+    release_policy: str = str(POLICIES / "default.yaml")
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -37,7 +44,7 @@ class Settings:
         if missing:
             raise SystemExit("not set: " + ", ".join(missing))
         values = {k: os.environ[k.upper()] for k in cls.__dataclass_fields__ if os.environ.get(k.upper())}
-        for k, kind in (("retention_days", int), ("hold_wait_s", float)):
+        for k, kind in (("retention_days", int), ("hold_wait_s", float), ("model_day_budget", float)):
             if k in values:
                 values[k] = kind(values[k])
         return cls(**values)
@@ -55,6 +62,18 @@ class Platform:
         self.adapter: DomainAdapter = open_adapter(settings.domain, self.store)
         self.transport = Transport()
         self.refresh_judge()
+
+    def reload_catalog(self) -> None:
+        """Pick up an edited catalog while running. A file with a mistake in it changes nothing."""
+        try:
+            fresh = Catalog.model_validate(yaml.safe_load(Path(self.settings.catalog).read_text()))
+        except (OSError, ValueError, yaml.YAMLError):
+            log.exception("the catalog could not be read; keeping the previous one")
+            return
+        models = self.catalog.models
+        models.update(fresh.models)
+        for name in set(models) - set(fresh.models):
+            models.pop(name)
 
     def refresh_judge(self) -> None:
         """Use JUDGE_RUBRIC if it is set, and otherwise the rubric that was approved last."""

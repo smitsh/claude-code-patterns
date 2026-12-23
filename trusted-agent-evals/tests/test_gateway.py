@@ -7,7 +7,7 @@ import pytest
 
 from adapters.demo.agent import TOOLS, run_agent
 from adapters.demo.data import make_ticket
-from console.demo import ticket_tools
+from adapters.demo.scenario import ticket_tools
 from core.config import Config
 from core.store import registry, run, step, task, tool_call
 from replay.capture import add_outcomes, promote

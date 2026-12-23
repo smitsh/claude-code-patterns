@@ -227,6 +227,25 @@ rubric = Table(
     Column("approved_at", TS),
 )  # fmt: skip
 
+seen_model = Table(
+    "seen_model", md,  # the catalog as it was at the last look, to notice a new model or price
+    Column("model", String, primary_key=True),
+    Column("prices", String, nullable=False),
+    Column("at", TS, nullable=False),
+    Column("first", Boolean, nullable=False, default=False),  # noted at the first look, so nothing had changed
+)  # fmt: skip
+model_day = Table(
+    "model_day", md,
+    Column("day_id", String, primary_key=True),
+    Column("domain", String, nullable=False, index=True),
+    Column("model", String, nullable=False),
+    Column("reason", String, nullable=False),  # new | price
+    Column("status", String, nullable=False),  # running | done | stopped
+    Column("at", TS, nullable=False),
+    Column("finished_at", TS),
+    Column("record", JSON, nullable=False),  # numbers only: cases are read from the replays, by those who may
+)  # fmt: skip
+
 
 def now() -> datetime:
     return datetime.now(UTC)

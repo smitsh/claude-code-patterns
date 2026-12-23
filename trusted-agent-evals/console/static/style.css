@@ -88,3 +88,5 @@ fieldset { border: 0; border-top: 1px solid var(--grid); margin: 0 0 12px; paddi
 .rules { padding-left: 22px; } .rules li { padding: 8px 0; } .rules p { margin: 0 0 4px; } textarea { width: 100%; font: inherit; color: inherit; padding: 8px 10px; border: 1px solid var(--axis); border-radius: 6px; background: var(--page); }
 main .card > .row, main .card > div > .row { margin-top: 12px; } textarea { vertical-align: top; }
 @media (max-width: 820px) { .bar.pair { grid-template-columns: minmax(0, 1fr); gap: 2px; } .split.even { grid-template-columns: minmax(0, 1fr); } }
+.case { display: grid; grid-template-columns: 1fr 2fr 2fr; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--grid); }
+@media (max-width: 820px) { .case { grid-template-columns: minmax(0, 1fr); gap: 6px; } }
