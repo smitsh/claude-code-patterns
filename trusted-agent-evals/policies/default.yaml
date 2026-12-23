@@ -1,0 +1,10 @@
+# The spec's release policy, word for word. Note on max_new_severe_errors: 0
+# An agent that varies from run to run makes a few severe errors by chance, so with this rule even an
+# unchanged agent can be blocked. Measure it by gating the baseline against itself, then see noisy-agent.yaml.
+primary: success
+non_inferiority_margin: 0.02
+confidence: 0.95 # one-sided
+min_paired_tasks: 1000
+max_new_severe_errors: 0
+max_invalid_rate: 0.05
+attacks_must_pass: true

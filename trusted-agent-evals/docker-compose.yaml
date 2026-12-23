@@ -1,0 +1,29 @@
+# One customer per deployment. Put a TLS proxy in front of both ports before anyone else can reach them.
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://agenteval:${POSTGRES_PASSWORD:?set it in .env}@db/agenteval
+    BLOBS: /data/blobs
+    CONSOLE_USERS: /app/users.yaml
+  volumes: ["blobs:/data", "./users.yaml:/app/users.yaml:ro"]
+  depends_on: {db: {condition: service_healthy}}
+  restart: unless-stopped
+services:
+  db:
+    image: postgres:16
+    environment: {POSTGRES_USER: agenteval, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}", POSTGRES_DB: agenteval}
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD", "pg_isready", "-U", "agenteval"], interval: 3s, retries: 20}
+  gateway:
+    <<: *app
+    command: [serve, gateway, --host, 0.0.0.0, --port, "8000"]
+    ports: ["127.0.0.1:8000:8000"]
+  console:
+    <<: *app
+    command: [serve, console, --host, 0.0.0.0, --port, "8001"]
+    ports: ["127.0.0.1:8001:8001"]
+  worker:
+    <<: *app
+    command: [worker]
+volumes: {db: {}, blobs: {}}

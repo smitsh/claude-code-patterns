@@ -1,0 +1,172 @@
+"""The way in for existing agents: point their model base URL here and change nothing else.
+
+OPENAI_BASE_URL=http://gateway:8000/v1
+OPENAI_API_KEY=<GATEWAY_TOKEN>
+"""
+
+import hmac
+import json
+import logging
+import time
+from typing import Annotated, Any
+
+import httpx
+from fastapi import Body, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from core.config import UnknownModel
+from core.engine import Engine, RunState
+from core.failover import is_outage
+from core.store import Refused
+from core.stream import Assembler, to_events
+from core.trace import infer_step
+from gateway.guard import Guards
+from gateway.tracker import PLAIN, Tracker
+from replay.capture import add_outcomes
+
+log = logging.getLogger("gateway")
+
+
+def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> FastAPI:
+    app = FastAPI(title="Agent gateway", docs_url=None, redoc_url=None, openapi_url=None)
+
+    def check(authorization: str) -> None:
+        if not hmac.compare_digest(authorization.removeprefix("Bearer ").encode(), token.encode()):
+            raise HTTPException(401, "bad gateway token")
+
+    @app.get("/healthz")
+    def healthz():
+        return {"status": "ok", "counters": dict(engine.counters)}
+
+    @app.get("/v1/models")
+    def models(authorization: Annotated[str, Header()] = ""):
+        check(authorization)
+        return {"object": "list", "data": [{"id": m, "object": "model"} for m in engine.catalog.models]}
+
+    @app.post("/v1/outcomes")
+    def outcomes(rows: Annotated[list[dict[str, Any]], Body()], authorization: Annotated[str, Header()] = ""):
+        """What turned out to be right, sent whenever it is known: {external_id, label, verified_by}."""
+        check(authorization)
+        if any("label" not in r or not r.get("verified_by") or not (r.get("task_id") or r.get("external_id"))
+               for r in rows):  # fmt: skip
+            raise HTTPException(422, "each outcome needs label, verified_by, and task_id or external_id")
+        try:
+            return add_outcomes(tracker.store, tracker.adapter, rows, "api")
+        except Refused as e:
+            raise HTTPException(422, str(e)) from e
+
+    @app.post("/v1/chat/completions")
+    def chat(request: Request, body: Annotated[dict[str, Any], Body()], authorization: Annotated[str, Header()] = ""):
+        check(authorization)
+        try:
+            engine.catalog.approved(body.get("model"))
+        except UnknownModel as e:
+            raise HTTPException(400, str(e)) from e
+        if not body.get("messages"):
+            raise HTTPException(400, "messages is required")
+        run_id = None
+        try:
+            run_id, state = tracker.open(body, dict(request.headers))
+        except Exception:
+            log.exception("could not track this call; forwarding it untraced")
+            engine.counters["untracked"] += 1
+            state = RunState(PLAIN, live=True, mode="log_only")
+        guarded = guards.covers(body)
+        if guarded:  # also when untracked, passed through or log-only: guards are not an optimization
+            state.guard = lambda messages, proposed: _guard(run_id, messages, proposed)
+        step_type = request.headers.get("x-step-type") or infer_step(body["messages"])
+        headers = {"x-gateway-mode": state.mode}
+
+        if body.get("stream") and state.mode != "optimize" and not guarded:
+            return StreamingResponse(_relay(run_id, state, body, step_type), media_type="text/event-stream",
+                                     headers=headers)  # fmt: skip
+        # A changed request may need a retry, and a guarded one a verdict, before the agent may see anything.
+        # Those are answered in full first and then streamed.
+        whole = {k: v for k, v in body.items() if k not in ("stream", "stream_options")}
+        status, answer = engine.complete(state, whole, step_type)
+        _finish(run_id, state, whole, status, answer)
+        if body.get("stream") and status == 200:
+            usage = (body.get("stream_options") or {}).get("include_usage", False)
+            lines = (line + "\n\n" for line in to_events(answer, usage))
+            return StreamingResponse(lines, media_type="text/event-stream", headers=headers)
+        return JSONResponse(answer, status, headers=headers)
+
+    def _guard(run_id, messages, proposed) -> dict[str, str]:
+        try:
+            return guards.refusals(run_id, messages, proposed)
+        except Exception:
+            log.exception("a guard failed; refusing the action")
+            engine.counters["guard_failed"] += 1
+            covered = {g.tool for g in guards.adapter.domain.guards}
+            why = "This action could not be checked, so it was not carried out."
+            return {c["id"]: why for c in proposed["tool_calls"] if c["function"]["name"] in covered}
+
+    def _finish(run_id, state, body, status, answer) -> None:
+        if run_id is None:
+            return
+        try:
+            if status == 200:
+                tracker.answered(run_id, body, answer, state)
+        except Exception:
+            log.exception("could not link this answer")
+            engine.counters["unlinked"] += 1
+        tracker.save(run_id, state)
+
+    def _relay(run_id, state, body, step_type):
+        """Pass the provider's stream straight through, keeping a copy for the trace."""
+        wants_usage = (body.get("stream_options") or {}).get("include_usage", False)
+        sent = {**body, "stream_options": {**(body.get("stream_options") or {}), "include_usage": True}}
+        whole = {k: v for k, v in body.items() if k not in ("stream", "stream_options")}
+        copy, status, at, started = Assembler(), 200, engine.clock(), time.monotonic()
+        held, wanted = None, body["model"]
+        original = dict(whole)
+        try:
+            for status, name, line in _first_working_stream(body["model"], sent, at):
+                whole["model"] = name
+                if status != 200:
+                    yield "data: " + line.replace("\n", " ") + "\n\n"
+                    continue
+                chunk = copy.feed(line)
+                if chunk and chunk.get("usage") and not chunk.get("choices") and not wants_usage:
+                    continue  # we asked for usage, the agent did not
+                if line.startswith("data:") and line[5:].strip() == "[DONE]":
+                    held = line  # link first: the agent may send its next call the moment it sees this
+                    continue
+                yield line + "\n\n"
+        except Exception as e:
+            log.warning("stream broke: %s", type(e).__name__)
+            status = 502
+            yield "data: " + json.dumps({"error": {"message": "stream interrupted", "type": "upstream_error"}}) + "\n\n"
+        finally:
+            answer = copy.answer() if status == 200 else {"error": {"message": f"status {status}"}}
+            latency = int((time.monotonic() - started) * 1000)
+            moved = whole["model"] != wanted
+            engine.record(state, whole, original if moved else whole, answer, step_type, status, state.mode, at,
+                          latency, failover_from=wanted if moved else None)  # fmt: skip
+            _finish(run_id, state, whole, status, answer)
+        if held:
+            yield held + "\n\n"
+
+    def _first_working_stream(wanted, sent, at):
+        """Fail over until something has been sent to the agent; after that, a stream cannot be restarted."""
+        names = list(engine.failover.order(wanted)) if engine.failover else [wanted]
+        for i, name in enumerate(names):
+            begun, status = False, 502
+            try:
+                for status, line in engine.transport.stream(engine.catalog.approved(name), {**sent, "model": name}, at):
+                    if is_outage(status) and i + 1 < len(names):
+                        break
+                    begun = True
+                    yield status, name, line
+            except httpx.HTTPError:
+                status = 502
+                if begun or i + 1 == len(names):
+                    raise
+            finally:
+                if engine.failover:
+                    engine.failover.report(name, status)
+            if begun:
+                engine.counters["failed_over"] += name != wanted
+                return
+
+    return app

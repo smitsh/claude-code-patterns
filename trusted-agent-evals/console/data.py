@@ -1,0 +1,297 @@
+"""Numbers behind the console screens. Totals are computed in the database; only the trace view opens content."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import sqlalchemy as sa
+
+from core.failover import Failover
+from core.platform import Platform
+from core.store import audit, decision, hold, incident, now, outcome, report, run, step, task
+from core.trace import conversation
+from optimize.models import advise
+from sdk.redact import Redactor
+
+DAYS, PAGE = 30, 25
+LONGEST = 4000  # characters of one message shown in the trace view
+
+
+def _utc(at: datetime | None) -> str | None:
+    return at and (at if at.tzinfo else at.replace(tzinfo=UTC)).isoformat()
+
+
+def _live(p: Platform):
+    return sa.and_(
+        run.c.kind == "live", run.c.task_id.in_(sa.select(task.c.task_id).where(task.c.domain == p.adapter.name))
+    )
+
+
+def _totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    t = {k: sum(r[k] or 0 for r in rows) for k in ("tasks", "cost", "graded", "passed", "severe")}
+    return {
+        **t,
+        "cost_per_task": t["cost"] / t["tasks"] if t["tasks"] else None,
+        "success": t["passed"] / t["graded"] if t["graded"] else None,
+    }
+
+
+def overview(p: Platform) -> dict[str, Any]:
+    since = now() - timedelta(days=DAYS)
+    day = sa.func.date(run.c.started_at)
+    rows = p.store.rows(
+        sa.select(
+            day.label("day"), run.c.config_id, sa.func.count().label("tasks"), sa.func.sum(run.c.cost).label("cost"),
+            sa.func.count(run.c.passed).label("graded"),
+            sa.func.sum(sa.case((run.c.passed.is_(True), 1), else_=0)).label("passed"),
+            sa.func.count(run.c.severity).label("severe"),
+        ).where(_live(p), run.c.started_at >= since).group_by(day, run.c.config_id)
+    )  # fmt: skip
+    active = p.store.registry()["active"]
+    before = _totals([r for r in rows if r["config_id"] == "as-is"])
+    after = _totals([r for r in rows if r["config_id"] == active]) if active else None
+    days: dict[str, dict[str, float]] = defaultdict(lambda: {
+        "before": 0.0, "after": 0.0, "tasks_before": 0, "tasks_after": 0, "tasks": 0})  # fmt: skip
+    for r in rows:
+        d = days[str(r["day"])]
+        arm = "before" if r["config_id"] == "as-is" else "after"
+        d[arm] += r["cost"] or 0
+        d["tasks_" + arm] += r["tasks"]
+        d["tasks"] += r["tasks"]
+    today = now().date()
+    last_week = sum(v["tasks"] for k, v in days.items() if k > str(today - timedelta(days=7)))
+    monthly = last_week / 7 * 30
+
+    released = _release_of(p, active)
+    proven = None
+    if released:
+        r = released["record"]
+        lo, hi = r["cost"]["interval_95"] or (None, None)
+        proven = {
+            "cut": r["cost"]["cut"], "low": lo, "high": hi, "tasks": r["success"]["tasks"], "config": active,
+            "success_before": r["success"]["baseline"], "success_after": r["success"]["candidate"],
+            "approved_by": released["approved_by"], "attacks": r["attacks"]["candidate"]["tested"],
+            "attacks_through": len(r["attacks"]["candidate"]["got_through"]),
+        }  # fmt: skip
+    saving = None
+    if after and before["cost_per_task"] and after["tasks"]:
+        each = before["cost_per_task"] - after["cost_per_task"]
+        saving = {"so_far": each * after["tasks"], "per_task": each, "tasks": after["tasks"],
+                  "monthly": each * monthly, "observed_cut": each / before["cost_per_task"]}  # fmt: skip
+
+    actions = {
+        r["status"]: r["n"]
+        for r in p.store.rows(sa.select(hold.c.status, sa.func.count().label("n")).where(hold.c.at >= since)
+                              .group_by(hold.c.status))
+    }  # fmt: skip
+    moved = p.store.one(
+        sa.select(sa.func.count().label("calls"), sa.func.count(sa.distinct(step.c.run_id)).label("tasks"))
+        .join(run, run.c.run_id == step.c.run_id)
+        .where(step.c.failover_from.is_not(None), step.c.status == 200, _live(p), run.c.started_at >= since)
+    )  # fmt: skip
+    all_rows = _totals(rows)
+    return {
+        "days": [{"day": k, **v} for k, v in sorted(days.items())],
+        "window_days": DAYS, "active": active, "total": all_rows, "before": before, "after": after,
+        "proven": proven, "saving": saving, "monthly_tasks": monthly,
+        "ungraded": all_rows["tasks"] - all_rows["graded"],
+        "actions": actions, "failover": moved,
+        "to_approve": sum(x["result"] == "ship" and not x["approved_by"] and not x["backup_for"]
+                          for x in releases(p)["decisions"]),
+        "open_incidents": len(p.store.rows(sa.select(incident.c.id).where(incident.c.closed_at.is_(None)))),
+    }  # fmt: skip
+
+
+def _release_of(p: Platform, config_id: str | None) -> dict[str, Any] | None:
+    rows = p.store.rows(sa.select(decision).where(decision.c.approved_by.is_not(None)).order_by(decision.c.at.desc()))
+    return next((r for r in rows if r["record"]["versions"]["configs"]["candidate"]["id"] == config_id), None)
+
+
+def _latest_report(p: Platform) -> dict[str, Any] | None:
+    return p.store.one(sa.select(report).where(report.c.domain == p.adapter.name))
+
+
+def waste(p: Platform) -> dict[str, Any] | None:
+    found = _latest_report(p)
+    if not found:
+        return None
+    causes = [{k: v for k, v in c.items() if k != "samples"} for c in found["record"]["cache_misses"]["causes"]]
+    tried = []
+    for d in p.store.rows(sa.select(decision).order_by(decision.c.at)):
+        r = d["record"]
+        cfg = p.store.get_config(r["versions"]["configs"]["candidate"]["id"])
+        if r["versions"]["dataset"]["kind"] == "dev":
+            tried.append({
+                "config": cfg.config_id, "what": cfg.description, "result": d["result"], "cut": r["cost"]["cut"],
+                "failed": [c["detail"] for c in r["checks"].values() if not c["passed"]], "tasks": r["success"]["tasks"],
+            })  # fmt: skip
+    return {**found["record"], "at": _utc(found["at"]), "tried": tried,
+            "cache_misses": {**found["record"]["cache_misses"], "causes": causes}}  # fmt: skip
+
+
+def models(p: Platform) -> dict[str, Any]:
+    found = _latest_report(p)
+    routes = p.store.registry()["active"]
+    return {
+        "steps": advise(found["record"], p.catalog, p.store) if found else [],
+        "report_tasks": found["record"]["tasks"] if found else 0,
+        "active": routes,
+        "catalog": [
+            {"model": n, "provider": m.provider, "size": m.size, "approved": m.approved_for_customer_data,
+             "input": m.prices.input, "cached": m.prices.cached, "output": m.prices.output}
+            for n, m in p.catalog.models.items()
+        ],
+    }  # fmt: skip
+
+
+def reliability(p: Platform) -> dict[str, Any]:
+    failover = Failover(p.store, p.catalog)
+    events = p.store.rows(sa.select(incident).order_by(incident.c.opened_at.desc()).limit(50))
+    down = {e["model"] for e in events if e["closed_at"] is None}
+    since = now() - timedelta(days=DAYS)
+    moved = {
+        r["failover_from"]: r["n"]
+        for r in p.store.rows(
+            sa.select(step.c.failover_from, sa.func.count().label("n")).join(run, run.c.run_id == step.c.run_id)
+            .where(step.c.failover_from.is_not(None), step.c.status == 200, _live(p), run.c.started_at >= since)
+            .group_by(step.c.failover_from))
+    }  # fmt: skip
+    touched = sa.select(step.c.run_id).where(step.c.failover_from.is_not(None))
+
+    def totals(*where):
+        q = sa.select(
+            sa.func.count().label("tasks"), sa.func.sum(run.c.cost).label("cost"),
+            sa.func.count(run.c.passed).label("graded"), sa.func.count(run.c.severity).label("severe"),
+            sa.func.sum(sa.case((run.c.passed.is_(True), 1), else_=0)).label("passed"),
+        ).where(_live(p), run.c.started_at >= since, *where)  # fmt: skip
+        return _totals(p.store.rows(q))
+
+    # The same config on both sides, or the savings of a release would look like an effect of failover.
+    configs = sa.select(run.c.config_id).where(run.c.run_id.in_(touched))
+    return {
+        "models": [
+            {"model": n, "provider": m.provider, "state": "down" if n in down else "up", "path": failover.path(n),
+             "moved_calls": moved.get(n, 0)}
+            for n, m in p.catalog.models.items()
+        ],
+        "incidents": [
+            {"model": e["model"], "backup": e["backup"], "reason": e["reason"], "from": _utc(e["opened_at"]),
+             "to": _utc(e["closed_at"])}
+            for e in events
+        ],
+        "with_failover": totals(run.c.run_id.in_(touched)),
+        "without": totals(run.c.run_id.not_in(touched), run.c.config_id.in_(configs)),
+        "providers": sorted({m.provider for m in p.catalog.models.values()}),
+    }  # fmt: skip
+
+
+def releases(p: Platform) -> dict[str, Any]:
+    reg = p.store.registry()
+    out = []
+    for d in p.store.rows(sa.select(decision).order_by(decision.c.at.desc()).limit(50)):
+        r = d["record"]
+        if not r["policy"]["needs_test_set"]:
+            continue
+        cfg = p.store.get_config(r["versions"]["configs"]["candidate"]["id"])
+        out.append({
+            "id": d["decision_id"], "at": _utc(d["at"]), "result": d["result"], "approved_by": d["approved_by"],
+            "approved_at": _utc(d["approved_at"]), "config": cfg.config_id, "what": cfg.description,
+            "live": cfg.config_id == reg["active"],
+            "backup_for": [n for n, m in p.catalog.models.items() if cfg.model in m.backups],
+            **{k: r[k] for k in ("checks", "cost", "success", "severe", "versions", "attacks")},
+        })  # fmt: skip
+    return {"active": reg["active"], "previous": reg["previous"], "passthrough": reg["passthrough"], "decisions": out}
+
+
+def traces(p: Platform, page: int, only: str) -> dict[str, Any]:
+    q = sa.select(run, task.c.external_id, task.c.agent_id).join(task, task.c.task_id == run.c.task_id).where(_live(p))
+    filters = {
+        "failed": run.c.passed.is_(False),
+        "severe": run.c.severity.is_not(None),
+        "failover": run.c.run_id.in_(sa.select(step.c.run_id).where(step.c.failover_from.is_not(None))),
+        "stopped": run.c.run_id.in_(sa.select(hold.c.run_id)),
+    }
+    if only in filters:
+        q = q.where(filters[only])
+    rows = p.store.rows(q.order_by(run.c.started_at.desc()).limit(PAGE + 1).offset(page * PAGE))
+    ids = [r["run_id"] for r in rows[:PAGE]]
+    calls = {
+        r["run_id"]: r["n"]
+        for r in p.store.rows(sa.select(step.c.run_id, sa.func.count().label("n")).where(step.c.run_id.in_(ids))
+                              .group_by(step.c.run_id))
+    }  # fmt: skip
+    return {
+        "more": len(rows) > PAGE,
+        "rows": [
+            {"run_id": r["run_id"], "external_id": r["external_id"], "agent_id": r["agent_id"], "config": r["config_id"],
+             "at": _utc(r["started_at"]), "calls": calls.get(r["run_id"], 0), "cost": r["cost"],
+             "decision": r["decision"], "passed": r["passed"], "severity": r["severity"]}
+            for r in rows[:PAGE]
+        ],
+    }  # fmt: skip
+
+
+def trace(p: Platform, run_id: str) -> dict[str, Any]:
+    r = p.store.get_run(run_id)
+    if r is None:
+        raise KeyError(run_id)
+    steps = p.store.rows(sa.select(step).where(step.c.run_id == run_id).order_by(step.c.order))
+    verified = p.store.one(sa.select(outcome.c.verified_by, outcome.c.source).where(outcome.c.task_id == r["task_id"]))
+    keys = ("step_type", "model", "mode", "status", "input_tokens", "cached_tokens", "output_tokens", "cost",
+            "latency_ms", "escalated", "failover_from")  # fmt: skip
+    return {
+        "run_id": run_id, "task_id": r["task_id"], "config": r["config_id"], "at": _utc(r["started_at"]),
+        "cost": r["cost"], "decision": r["decision"], "passed": r["passed"], "severity": r["severity"],
+        "verified": verified,
+        "steps": [{k: s[k] for k in keys} for s in steps],
+        "messages": [_message(m) for m in conversation(p.store.get_trace(run_id))],
+        "stopped": [
+            {"guard": h["guard"], "tool": h["tool"], "status": h["status"], "reason": h["reason"], "by": h["decided_by"]}
+            for h in p.store.rows(sa.select(hold).where(hold.c.run_id == run_id).order_by(hold.c.at))
+        ],
+    }  # fmt: skip
+
+
+def _message(m: dict[str, Any]) -> dict[str, Any]:
+    text = m.get("content") or ""
+    text = text if isinstance(text, str) else str(text)
+    calls = [f"{c['function']['name']}({c['function']['arguments']})" for c in m.get("tool_calls") or []]
+    cut = len(text) - LONGEST
+    return {
+        "role": m["role"],
+        "text": text[:LONGEST] + (f" … {cut:,} more characters" if cut > 0 else ""),
+        "calls": calls,
+    }
+
+
+def holds(p: Platform) -> dict[str, Any]:
+    q = sa.select(hold, task.c.external_id).outerjoin(run, run.c.run_id == hold.c.run_id)
+    q = q.outerjoin(task, task.c.task_id == run.c.task_id).order_by(hold.c.at.desc())
+    hide = Redactor(p.store.cipher, p.adapter.personal_fields).record
+
+    def show(h):
+        return {
+            "id": h["hold_id"], "run_id": h["run_id"], "external_id": h["external_id"], "guard": h["guard"],
+            "tool": h["tool"], "arguments": hide(p.store.cipher.open(h["arguments"])), "reason": h["reason"],
+            "status": h["status"], "at": _utc(h["at"]), "by": h["decided_by"], "decided_at": _utc(h["decided_at"]),
+        }  # fmt: skip
+
+    return {
+        "waiting": [show(h) for h in p.store.rows(q.where(hold.c.status == "pending").limit(100))],
+        "past": [show(h) for h in p.store.rows(q.where(hold.c.status != "pending").limit(50))],
+        "wait_s": p.settings.hold_wait_s,
+    }
+
+
+def hold_arguments(p: Platform, hold_id: str) -> dict[str, Any]:
+    row = p.store.one(sa.select(hold.c.arguments).where(hold.c.hold_id == hold_id))
+    if row is None:
+        raise KeyError(hold_id)
+    return {"arguments": p.store.cipher.open(row["arguments"])}
+
+
+def audit_log(p: Platform) -> list[dict[str, Any]]:
+    rows = p.store.rows(sa.select(audit).order_by(audit.c.id.desc()).limit(200))
+    return [{**r, "at": _utc(r["at"])} for r in rows]

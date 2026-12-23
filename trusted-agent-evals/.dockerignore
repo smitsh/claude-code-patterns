@@ -1,0 +1,6 @@
+.env
+.git
+demo-data
+tests
+**/__pycache__
+users.yaml

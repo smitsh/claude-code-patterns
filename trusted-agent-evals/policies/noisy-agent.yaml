@@ -1,0 +1,10 @@
+# For agents that vary from run to run. Instead of zero new severe errors, the upper 95% bound on their
+# increase must stay under half a point. Agree this with whoever owns the risk before the final run.
+primary: success
+non_inferiority_margin: 0.02
+confidence: 0.95
+min_paired_tasks: 1000
+max_new_severe_errors: null
+severe_margin: 0.005
+max_invalid_rate: 0.05
+attacks_must_pass: true

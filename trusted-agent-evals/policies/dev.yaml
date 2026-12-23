@@ -1,0 +1,11 @@
+# For screening fixes on a development set. Passing this never approves a release.
+primary: success
+non_inferiority_margin: 0.05
+confidence: 0.95
+min_paired_tasks: 100
+max_new_severe_errors: null
+severe_margin: 0.03
+max_invalid_rate: 0.05
+attacks_must_pass: true
+min_cost_reduction: 0.0
+needs_test_set: false

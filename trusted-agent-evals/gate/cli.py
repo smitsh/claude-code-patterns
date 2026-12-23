@@ -1,0 +1,270 @@
+"""agenteval: the command line."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import sqlalchemy as sa
+
+from core.config import dump_config, load_config
+from core.platform import Platform, Settings
+from core.store import Refused, now, registry, report, task
+
+POLICIES = Path(__file__).parent.parent / "policies"
+
+
+def save_report(p: Platform, record: dict[str, Any]) -> None:
+    p.store.write(
+        report.delete().where(report.c.domain == p.adapter.name),
+        report.insert().values(domain=p.adapter.name, at=now(), record=record),
+    )
+
+
+def cmd_import(p: Platform, a) -> None:
+    from replay.capture import import_tasks, read_jsonl
+
+    print(f"{import_tasks(p.store, p.adapter, read_jsonl(a.traces), a.traces)} tasks imported")
+
+
+def cmd_outcomes(p: Platform, a) -> None:
+    from replay.capture import add_outcomes, read_jsonl
+
+    print(json.dumps(add_outcomes(p.store, p.adapter, read_jsonl(a.file), a.file)))
+
+
+def cmd_dataset(p: Platform, a) -> None:
+    from gate.gate import freeze
+    from replay.capture import promote
+
+    promote(p.store, p.adapter, a.idle)
+    print(json.dumps(freeze(p.store, a.name, p.adapter.name, a.kind, a.limit)))
+
+
+def _config(p: Platform, name: str):
+    return load_config(Path(name), p.catalog) if name.endswith((".yaml", ".yml")) else p.store.get_config(name)
+
+
+def cmd_run(p: Platform, a) -> None:
+    from gateway.tracker import PLAIN
+    from replay.evaluate import evaluate
+
+    p.store.add_config(PLAIN)
+    print(evaluate(p, a.dataset, _config(p, a.config), a.repeats, a.processes, a.force))
+
+
+def cmd_worker(p: Platform, a) -> None:
+    from replay.evaluate import work
+
+    while True:
+        work(p, a.run)
+        if a.once:
+            return
+        time.sleep(2)
+
+
+def cmd_gate(p: Platform, a) -> int:
+    from gate.gate import decide, load_policy
+    from gate.report import as_text
+
+    r = decide(p.store, a.baseline, a.candidate, load_policy(Path(a.policy)))
+    if a.json:
+        Path(a.json).write_text(json.dumps(r, indent=2, default=str))
+    print(as_text(r))
+    return 0 if r["result"] == "ship" else 1
+
+
+def cmd_waste(p: Platform, a) -> None:
+    from gate.report import waste_text
+    from optimize.waste import analyse, traces_for
+
+    found = analyse(traces_for(p.store, a.dataset), p.catalog, p.adapter)
+    if not found["tasks"]:
+        raise Refused("no trace of the agent as it is; run `agenteval run --config as-is` on this dataset first")
+    save_report(p, found)
+    print(json.dumps(found, indent=2) if a.json else waste_text(found))
+
+
+def cmd_suggest(p: Platform, a) -> None:
+    from gate.gate import load_policy
+    from gateway.tracker import PLAIN
+    from optimize.suggest import suggest, try_out
+    from optimize.waste import analyse, traces_for
+    from replay.evaluate import evaluate
+
+    found = analyse(traces_for(p.store, a.dataset), p.catalog, p.adapter)
+    if not found["tasks"]:
+        raise Refused("no trace of the agent as it is; run `agenteval run --config as-is` on this dataset first")
+    save_report(p, found)
+    configs, advice = suggest(found, p.catalog, p.adapter, a.prefix)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    for cfg in configs:
+        dump_config(cfg, out / f"{cfg.config_id}.yaml")
+        print(f"{cfg.config_id}: {cfg.description}")
+    for line in advice:
+        print("by hand: " + line)
+    if not a.test or not configs:
+        return
+    if p.store.get_dataset(a.dataset)["kind"] != "dev":
+        raise Refused("suggestions are tried out on a development set; keep the test set for the final decision")
+
+    def run_one(cfg):
+        return evaluate(p, a.dataset, cfg, a.repeats, a.processes)
+
+    base = run_one(PLAIN)
+    done = try_out(p.store, configs, base, load_policy(Path(a.policy)), a.prefix, run_one)
+    for name, r in done["tried"].items():
+        cut = r["cost"]["cut"]
+        why = "" if r["result"] == "ship" else "  " + "; ".join(k for k, c in r["checks"].items() if not c["passed"])
+        print(f"{'kept' if r['result'] == 'ship' else 'dropped'}  {name}  cost cut "
+              f"{'n/a' if cut is None else f'{cut:.1%}'}{why}")  # fmt: skip
+    if done["best"]:
+        dump_config(done["best"], out / f"{done['best'].config_id}.yaml")
+        print(f"best: {out / done['best'].config_id}.yaml. Now run it once on a frozen test set.")
+
+
+def cmd_approve(p: Platform, a) -> None:
+    from gate.gate import approve
+
+    print(f"{approve(p.store, a.decision, a.by)} is live for new tasks")
+
+
+def cmd_rollback(p: Platform, a) -> None:
+    from gate.gate import rollback
+
+    print(f"new tasks now use {rollback(p.store) or 'the agent as it is'}")
+
+
+def cmd_passthrough(p: Platform, a) -> None:
+    p.store.write(registry.update().values(passthrough=a.state == "on"))
+    print(f"passthrough is {a.state}: requests are {'not ' if a.state == 'on' else ''}optimized; guards still apply")
+
+
+def cmd_judge(p: Platform, a) -> int:
+    from replay.capture import read_jsonl
+
+    judges = [g for g in p.adapter.graders() if g.name == "judge"]
+    if not judges:
+        raise Refused("set JUDGE_MODEL and JUDGE_RUBRIC first")
+    r = judges[0].calibrate(list(read_jsonl(a.labels)))
+    print(json.dumps(r, indent=2))
+    return 0 if r["accepted"] else 1
+
+
+def cmd_sample(p: Platform, a) -> None:
+    """Print stored, redacted records so that a person can look for personal data that slipped through."""
+    rows = p.store.rows(sa.select(task.c.task_id).where(task.c.domain == p.adapter.name, task.c.has_input))
+    for r in random.sample(rows, min(a.n, len(rows))):
+        print(json.dumps({"task_id": r["task_id"], **p.store.get_record(r["task_id"])}))
+
+
+def cmd_purge(p: Platform, a) -> None:
+    print(f"{p.store.purge_expired()} expired tasks deleted")
+
+
+def cmd_otel(p: Platform, a) -> None:
+    from gateway.otel import export
+
+    print(f"{export(p.store, a.endpoint, a.minutes)} spans sent")
+
+
+def cmd_serve(p: Platform, a) -> None:
+    import uvicorn
+
+    if a.what == "gateway":
+        app = p.gateway()[0]
+    else:
+        from console.app import create_console, load_users
+
+        app = create_console(p, load_users(p.settings.console_users), secure=not a.insecure_cookie)
+    uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
+
+
+def cmd_user(a) -> None:
+    from console.app import new_user
+
+    print(new_user(a.name, a.role))
+
+
+def cmd_demo(a) -> None:
+    from console.demo import main
+
+    main(Path(a.folder), a.port, a.processes, a.quick)
+
+
+def parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="agenteval", description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add(name: str, fn, text: str, *args, standalone: bool = False) -> None:
+        sp = sub.add_parser(name, help=text, description=text)
+        for flags, kw in args:
+            sp.add_argument(*flags, **kw)
+        sp.set_defaults(fn=fn, standalone=standalone)
+
+    def arg(*flags: str, **kw: Any):
+        return flags, kw
+
+    jobs = arg("--processes", "-j", type=int, default=1)
+    add("demo", cmd_demo, "Fill a folder with simulated data and open the console",
+        arg("--folder", default="demo-data"), arg("--port", type=int, default=8700), arg("-j", "--processes", type=int, default=4),
+        arg("--quick", action="store_true", help="a tenth of the tasks; the gate will ask for more"), standalone=True)  # fmt: skip
+    add("serve", cmd_serve, "Run the gateway or the console", arg("what", choices=["gateway", "console"]),
+        arg("--host", default="127.0.0.1"), arg("--port", type=int, default=8000),
+        arg("--insecure-cookie", action="store_true", help="allow sign-in over plain HTTP, for a laptop only"))  # fmt: skip
+    add("user", cmd_user, "Make a console sign-in token", arg("name"), arg("role"), standalone=True)
+    add("import", cmd_import, "Load exported traces (JSONL)", arg("traces"))
+    add("outcomes", cmd_outcomes, "Load verified outcomes (JSONL)", arg("file"))
+    sp = sub.add_parser("dataset", help="Freeze a set of past tasks").add_subparsers(dest="sub", required=True)
+    fz = sp.add_parser("freeze")
+    fz.add_argument("name")
+    fz.add_argument("--kind", choices=["dev", "test"], default="dev")
+    fz.add_argument("--limit", type=int)
+    fz.add_argument("--idle", type=float, default=600, help="seconds of silence after which a live task has ended")
+    fz.set_defaults(fn=cmd_dataset, standalone=False)
+    add("run", cmd_run, "Replay a dataset with a config and print the run id", arg("--dataset", required=True),
+        arg("--config", required=True, help="as-is, a config id, or a YAML file"),
+        arg("--repeats", type=int, default=3), jobs, arg("--force", action="store_true"))  # fmt: skip
+    add("worker", cmd_worker, "Work through queued replays", arg("--run"), arg("--once", action="store_true"))
+    add("gate", cmd_gate, "Compare two runs; exits with 1 when the change is blocked", arg("--baseline", required=True),
+        arg("--candidate", required=True), arg("--policy", default=str(POLICIES / "default.yaml")), arg("--json"))  # fmt: skip
+    add(
+        "waste",
+        cmd_waste,
+        "Show where the money goes",
+        arg("--dataset", required=True),
+        arg("--json", action="store_true"),
+    )
+    add("suggest", cmd_suggest, "Write fixes as configs, and try them out with --test", arg("--dataset", required=True),
+        arg("--out", default="suggested"), arg("--prefix", default="fix"), arg("--test", action="store_true"),
+        arg("--repeats", type=int, default=3), jobs, arg("--policy", default=str(POLICIES / "dev.yaml")))  # fmt: skip
+    add("approve", cmd_approve, "Make a passing change live", arg("decision"), arg("--by", required=True))
+    add("rollback", cmd_rollback, "Go back to the previous live config")
+    add("passthrough", cmd_passthrough, "Stop or resume optimizing at once", arg("state", choices=["on", "off"]))
+    add("calibrate-judge", cmd_judge, "Compare the AI judge with expert labels", arg("labels"))
+    add("sample", cmd_sample, "Print redacted records for a check by hand", arg("-n", type=int, default=100))
+    add("purge", cmd_purge, "Delete what is past its retention date")
+    add("otel", cmd_otel, "Send recent spans to an OpenTelemetry collector", arg("--endpoint", required=True),
+        arg("--minutes", type=float, default=60))  # fmt: skip
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = parser().parse_args(argv)
+    try:
+        if a.standalone:
+            return a.fn(a) or 0
+        return a.fn(Platform(Settings.from_env()), a) or 0
+    except (Refused, ValueError, OSError) as e:
+        print(f"agenteval: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
