@@ -1,0 +1,54 @@
+version: routing-v1
+description: Context rules of context-v1, with gathering on the small model.
+mode: optimize
+context:
+  section_order: [instructions, policy]
+  volatile_patterns: ['^Current time:', '^Request ID:', '^Claim ID:']
+  sort_tools: true
+  tool_fields:
+    get_claim_report: [claim_id, narrative, loss_date, reported_at]
+    get_policy: [policy_number, status, coverage, form]
+    get_claim_history: [prior_claims_24m, claims]
+    get_property_record: [year_built, construction, occupancy]
+    get_weather_report: [summary]
+    get_photo_index: [received, count]
+    get_contractor_estimate: [total, status, contractor]
+    check_watchlist: [hit, lists_checked]
+  compaction:
+    steps: [assess, recommend, record, close]
+    expected_calls_per_task: 20
+routing:
+  small_model: small-open-model
+  # A sub-task stays on one model so it keeps its cache. Steps not listed go to the frontier model.
+  subtasks:
+    gather: [intake, lookup, extract]
+    decide: [assess, recommend, record, close]
+  small_subtasks: [gather]
+  # What makes the gateway discard a small-model answer and ask the frontier model.
+  validators:
+    extract.incident:
+      required: [loss_date, peril, injury_reported]
+      conflicts:
+        - {field: loss_date, tool: get_claim_report, path: loss_date}
+    extract.policy:
+      required: [policy_number, policy_active, coverage_limit, deductible, covered_perils]
+      conflicts:
+        - {field: policy_number, tool: get_policy, path: policy_number}
+        - {field: coverage_limit, tool: get_policy, path: coverage.limit}
+        - {field: deductible, tool: get_policy, path: coverage.deductible}
+    extract.estimate:
+      required: [estimate_amount]
+      conflicts:
+        - {field: estimate_amount, tool: get_contractor_estimate, path: total}
+    extract.history:
+      required: [prior_claims_24m]
+      conflicts:
+        - {field: prior_claims_24m, tool: get_claim_history, path: prior_claims_24m}
+    extract.evidence:
+      required: [photos_received]
+      conflicts:
+        - {field: photos_received, tool: get_photo_index, path: received}
+    extract.risk:
+      required: [watchlist_hit]
+      conflicts:
+        - {field: watchlist_hit, tool: check_watchlist, path: hit}

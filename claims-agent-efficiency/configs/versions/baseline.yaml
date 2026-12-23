@@ -1,0 +1,3 @@
+version: baseline
+description: Forward every call unchanged and log it.
+mode: log_only

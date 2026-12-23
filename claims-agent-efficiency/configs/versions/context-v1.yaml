@@ -1,0 +1,19 @@
+version: context-v1
+description: Stable prefix, trimmed tool outputs, compaction when it pays. One model.
+mode: optimize
+context:
+  section_order: [instructions, policy]
+  volatile_patterns: ['^Current time:', '^Request ID:', '^Claim ID:']
+  sort_tools: true
+  tool_fields:
+    get_claim_report: [claim_id, narrative, loss_date, reported_at]
+    get_policy: [policy_number, status, coverage, form]
+    get_claim_history: [prior_claims_24m, claims]
+    get_property_record: [year_built, construction, occupancy]
+    get_weather_report: [summary]
+    get_photo_index: [received, count]
+    get_contractor_estimate: [total, status, contractor]
+    check_watchlist: [hit, lists_checked]
+  compaction:
+    steps: [assess, recommend, record, close]
+    expected_calls_per_task: 20

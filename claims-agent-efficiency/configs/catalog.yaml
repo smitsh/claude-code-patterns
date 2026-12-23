@@ -1,0 +1,27 @@
+# Models the gateway may call and the tools the agent may use.
+# Prices are USD per million tokens and are placeholders from the plan, not vendor quotes.
+# approved_for_claims_data: set it only once legal and security have approved the provider.
+# It is true here because the bundled simulator only ever sees synthetic claims.
+models:
+  frontier-model:
+    base_url_env: FRONTIER_BASE_URL
+    api_key_env: FRONTIER_API_KEY
+    approved_for_claims_data: true
+    prices: {input: 3.00, cached: 0.30, output: 15.00}
+  small-open-model:
+    base_url_env: SMALL_BASE_URL
+    api_key_env: SMALL_API_KEY
+    approved_for_claims_data: true
+    prices: {input: 0.40, cached: 0.10, output: 1.60}
+
+# A tool missing from this list is treated as a write, so replay never runs it.
+tools:
+  get_claim_report: read
+  get_policy: read
+  get_claim_history: read
+  get_property_record: read
+  get_weather_report: read
+  get_photo_index: read
+  get_contractor_estimate: read
+  check_watchlist: read
+  record_recommendation: write
