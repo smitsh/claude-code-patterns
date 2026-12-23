@@ -10,6 +10,7 @@ import logging
 import operator
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import sqlalchemy as sa
@@ -20,24 +21,47 @@ from core.store import Refused, Store, hold, now
 from core.trace import loads, tool_calls
 
 log = logging.getLogger("guard")
+RULES_TTL_S = 5.0
 OPS = {"==": operator.eq, "!=": operator.ne, ">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le}
 
 
 class Guards:
     def __init__(self, store: Store, adapter: Adapter, wait_s: float = 60, poll_s: float = 0.5):
         self.store, self.adapter, self.wait_s, self.poll_s = store, adapter, wait_s, poll_s
+        self.rulebook: Callable[[], list[Guard]] = list  # guards from the approved rulebook
+        self._known: tuple[float, list[Guard] | None] = (-1e9, None)
+
+    def all(self) -> list[Guard]:
+        """The guards in domain.yaml and those from the rulebook. Raises if the rulebook was never readable."""
+        at, found = self._known
+        if time.monotonic() - at > RULES_TTL_S:
+            try:
+                found = self.rulebook()
+                self._known = (time.monotonic(), found)
+            except Exception:
+                log.exception("could not read the rulebook; using what was last known")
+                if found is None:
+                    raise
+        return [*self.adapter.domain.guards, *found]
+
+    def tools(self) -> set[str]:
+        """Tools under guard. While the rulebook cannot be read, that is every action."""
+        try:
+            return {g.tool for g in self.all()}
+        except Exception:
+            return {t.name for t in self.adapter.domain.tools if t.kind == "write"}
 
     def covers(self, body: dict[str, Any]) -> bool:
         """Whether this request could lead to a guarded call."""
         offered = {t["function"]["name"] for t in body.get("tools") or [] if "function" in t}
-        return any(g.tool in offered for g in self.adapter.domain.guards)
+        return bool(self.tools() & offered)
 
     def refusals(self, run_id: str | None, messages: list[dict[str, Any]], message: dict[str, Any]) -> dict[str, str]:
         """call id -> why it may not go ahead. Blocks for as long as a person is being asked."""
-        out = {}
+        out, rules = {}, self.all()
         for call in message.get("tool_calls") or []:
             tool, args = call["function"]["name"], loads(call["function"]["arguments"])
-            for g in self.adapter.domain.guards:
+            for g in rules:
                 if g.tool != tool:
                     continue
                 verdict = self._judge(g, args, messages)
@@ -55,7 +79,7 @@ class Guards:
         facts = {c["tool"]: c["result"] for c in tool_calls(messages) if c["has_result"]}
         for condition in g.when if not unknown else []:
             try:
-                if not _holds(condition, args, facts):
+                if not holds(condition, args, facts):
                     return "allow"
             except (KeyError, TypeError):
                 unknown = True
@@ -107,7 +131,7 @@ def _refused(g: Guard) -> str:
     return f"A person reviewed this and refused it: {g.reason} Do not try this again."
 
 
-def _holds(c: Condition, args: dict[str, Any], facts: dict[str, Any]) -> bool:
+def holds(c: Condition, args: dict[str, Any], facts: dict[str, Any]) -> bool:
     left = get_path(args, c.arg) if c.arg else _fact(c.fact, facts)
     right = _fact(c.than_fact, facts) if c.than_fact else c.value
     if left is None or right is None:

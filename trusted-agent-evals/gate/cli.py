@@ -87,6 +87,24 @@ def cmd_model_day(p: Platform, a) -> None:
             print(f"{d['model']}: {d['record'].get('verdict', d['status'])}. {d['record'].get('why', '')}")
 
 
+def cmd_rulebook(p: Platform, a) -> None:
+    from graders import rulebook
+
+    if a.sub == "draft":
+        print(rulebook.draft(p, a.model, Path(a.policy).read_text(), a.owner, a.by))
+    elif a.sub == "approve":
+        rulebook.approve(p, a.id, a.by)
+    else:
+        book = rulebook.get(p, a.id)
+        past = rulebook.backtest(p, book["rules"])
+        for r in book["rules"]:
+            s = past["rules"][r.id]
+            how = (
+                f"exact; applied {s['applies']}x, {s['against']} decided otherwise" if r.exact else f"judge ({r.note})"
+            )
+            print(f"{r.id}  {r.text}\n    {how}; owner: {r.owner or 'none'}")
+
+
 def cmd_gate(p: Platform, a) -> int:
     from gate.gate import decide, load_policy
     from gate.report import as_text

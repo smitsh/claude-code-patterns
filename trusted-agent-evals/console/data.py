@@ -14,10 +14,11 @@ from core.failover import Failover
 from core.platform import Platform
 from core.store import audit, decision, gateway_state, hold, incident, now, outcome, report, rollout, run, step, task
 from core.store import rubric as rubric_table
+from core.store import rulebook as rulebook_table
 from core.trace import conversation
 from gate import rollout as rollout_steps
 from gate.gate import load_policy
-from graders import rubric
+from graders import rubric, rulebook
 from optimize import modelday, whatif
 from optimize.models import advise
 from sdk.redact import Redactor
@@ -214,6 +215,24 @@ def _traffic(seen: list[dict[str, Any] | None]) -> dict[str, Any] | None:
     allowed = [s["allowed_per_second"] for s in seen]
     return {"state": worst["state"], "share": worst["share"], "per_second": sum(s["per_second"] for s in seen),
             "waiting": sum(s["waiting"] for s in seen), "allowed": None if None in allowed else sum(allowed)}  # fmt: skip
+
+
+def rulebooks(p: Platform) -> dict[str, Any]:
+    q = sa.select(rulebook_table.c.book_id).where(rulebook_table.c.domain == p.adapter.name)
+    out = []
+    for r in p.store.rows(q.order_by(rulebook_table.c.created_at.desc()).limit(5)):
+        b = rulebook.get(p, r["book_id"])
+        writes = {t: v for t, v in p.adapter.domain.write_needs_decision.items()}
+        out.append({
+            **{k: b[k] for k in ("book_id", "status", "questions", "dropped", "policy", "model", "created_by", "edited_by",
+                                 "approved_by")},
+            "at": _utc(b["created_at"]),
+            "rules": [{**x.model_dump(), "exact": x.exact,
+                       "stops": [t for t, ok in writes.items() if x.exact and not set(ok) & set(x.expect)]} for x in b["rules"]],
+            "past": rulebook.backtest(p, b["rules"]) if b["status"] != "replaced" else None})  # fmt: skip
+    judges = [g for g in p.adapter.graders() if g.name == "judge"]
+    return {"books": out, "judge": bool(judges) and judges[0].accepted(),
+            "models": [n for n, m in p.catalog.models.items() if m.approved_for_customer_data]}  # fmt: skip
 
 
 def rollouts(p: Platform) -> dict[str, Any]:

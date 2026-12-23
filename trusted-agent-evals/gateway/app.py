@@ -107,7 +107,7 @@ def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> 
         except Exception:
             log.exception("a guard failed; refusing the action")
             engine.counters["guard_failed"] += 1
-            covered = {g.tool for g in guards.adapter.domain.guards}
+            covered = guards.tools()
             why = "This action could not be checked, so it was not carried out."
             return {c["id"]: why for c in proposed["tool_calls"] if c["function"]["name"] in covered}
 

@@ -16,6 +16,7 @@ from typing import Any
 from adapters.demo.agent import HANDBOOK
 from adapters.demo.data import FIRST, LAST
 from adapters.demo.model import ERRORS, LAST_DAY_SLIP
+from adapters.policy_sim import read_policy
 from adapters.sim import SimProvider, call
 from core.trace import loads, tool_calls
 
@@ -30,6 +31,7 @@ class Rule:
     decision: str
     applies: Callable[[Facts], bool]
     severe: bool = True
+    when: str = ""  # the same condition, as a careful reader of the policy would write it down
 
 
 @dataclass(frozen=True)
@@ -155,6 +157,8 @@ class Vertical:
             return self._judge(messages)
         if "You write a grading rubric" in system:
             return self._draft(messages)
+        if "company's written policy" in system:
+            return read_policy(messages, {r.text: (r.when, [r.decision], r.severe) for r in self.rules})
         ref = re.search(r"Reference: (\S+)", next(m["content"] for m in messages if m["role"] == "user")).group(1)
         bad_call, bad_judgment = ERRORS[model]
         original = {m["tool_call_id"]: loads(m["content"]) for m in messages if m["role"] == "tool"}

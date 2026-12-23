@@ -227,6 +227,35 @@ rubric = Table(
     Column("approved_at", TS),
 )  # fmt: skip
 
+rulebook = Table(
+    "rulebook", md,  # the business's policy as rules; an approved one is replaced, never changed
+    Column("book_id", String, primary_key=True),
+    Column("domain", String, nullable=False, index=True),
+    Column("status", String, nullable=False),  # draft | approved | replaced
+    Column("rules", Text, nullable=False),  # encrypted
+    Column("notes", Text, nullable=False),  # encrypted: the policy text, open questions, dropped rules
+    Column("model", String, nullable=False),
+    Column("created_at", TS, nullable=False),
+    Column("created_by", String, nullable=False),
+    Column("edited_by", String),
+    Column("approved_by", String),
+    Column("approved_at", TS),
+)  # fmt: skip
+alert = Table(
+    "alert", md,
+    Column("alert_id", String, primary_key=True),
+    Column("domain", String, nullable=False, index=True),
+    Column("key", String, nullable=False),  # one open alert per cause
+    Column("level", String, nullable=False),  # urgent | soon | info
+    Column("title", String, nullable=False),
+    Column("detail", Text, nullable=False),
+    Column("action", Text, nullable=False),
+    Column("screen", String),
+    Column("status", String, nullable=False),  # open | seen | over
+    Column("first_at", TS, nullable=False),
+    Column("last_at", TS, nullable=False),
+    Column("seen_by", String),
+)  # fmt: skip
 rollout = Table(
     "rollout", md,  # a change going live in stages, next to what was live before
     Column("rollout_id", String, primary_key=True),

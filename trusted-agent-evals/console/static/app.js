@@ -369,6 +369,44 @@ const screens = {
       card("Earlier", null, table([["When", (x) => when(x.at)], ["Task", (x) => x.external_id || none], ["Action", (x) => h("code", {}, x.tool)], ["Rule", (x) => x.guard], ["Result", (x) => mark(...state[x.status])], ["By", (x) => x.by || "policy"]], r.past))];
   } },
 
+  rulebook: { name: "Rulebook", needs: "review", async draw() {
+    const r = await api("rulebook");
+    const can = allowed("rulebook", "release");
+    const model = h("select", { id: "b-model" }, r.models.map((m) => h("option", { value: m }, m)));
+    const owner = h("input", { id: "b-owner", type: "text", placeholder: "for example Head of Returns" });
+    const text = h("textarea", { id: "b-text", rows: 8, placeholder: "Paste the policy, one requirement per line if you can." });
+    const file = h("input", { id: "b-file", type: "file", accept: ".txt,.md,text/plain", onchange: async (e) => { if (e.target.files[0]) text.value = await e.target.files[0].text(); } });
+    const says = (c) => `${c.fact} ${c.op} ${c.than_fact || JSON.stringify(c.value)}`;
+    const one = (b) => {
+      const open = b.status === "draft", rules = b.rules.map((x) => ({ ...x })), list = h("ol", { class: "rules" });
+      const save = () => api("rulebook/" + b.book_id, { rules: rules.map(({ exact, stops, ...x }) => x) });
+      const drawRules = () => list.replaceChildren(...rules.map((x, i) => { const s = b.past && b.past.rules[x.id]; return h("li", {},
+        open ? h("textarea", { "aria-label": `Rule ${i + 1}`, rows: 2, oninput: (e) => { x.text = e.target.value; } }, x.text) : h("p", {}, x.text),
+        h("p", { class: "small" }, x.exact ? mark("good", "Checked exactly") : mark("wait", "Left to the AI judge"), x.exact ? ` When ${x.when.map(says).join(" and ")}, the answer must be ${x.expect.join(" or ")}.` : ` Because ${x.note}.`),
+        x.exact && s && h("p", { class: "small" }, `In ${count(b.past.tasks)} finished tasks it applied to ${count(s.applies)}. People decided as it says in ${count(s.agrees)}`, s.settled_earlier ? `, and an earlier rule settled ${count(s.settled_earlier)}` : "", s.unknown ? `; ${count(s.unknown)} lacked the facts` : "", ". ",
+          s.against > 0 && h("span", {}, mark("bad", `${plural(s.against, "past decision")} went against it:`), " ", s.otherwise.slice(0, 5).map((o) => [o.run_id ? h("a", { href: "#traces/" + o.run_id }, o.task) : o.task, ` (${o.verified}) `]))),
+        h("div", { class: "row small" }, open ? h("label", {}, "Owner ", h("input", { type: "text", value: x.owner, oninput: (e) => { x.owner = e.target.value; } })) : h("span", { class: "muted" }, `Owner: ${x.owner}`),
+          x.stops.length > 0 && (open ? h("label", {}, `If the agent tries ${x.stops.join(", ")} anyway `, h("select", { onchange: (e) => { x.enforce = e.target.value; } }, [["block", "stop it"], ["hold", "ask a person"], ["off", "let it through"]].map(([v, t]) => h("option", { value: v, ...(v === x.enforce ? { selected: true } : {}) }, t)))) : h("span", { class: "muted" }, { block: "Stops ", hold: "Asks a person before ", off: "Doesn't stop " }[x.enforce] + x.stops.join(", "))),
+          open ? h("label", { class: "tick" }, h("input", { type: "checkbox", ...(x.severe ? { checked: true } : {}), onchange: (e) => { x.severe = e.target.checked; } }), "Breaking it is severe") : x.severe && mark("bad", "Breaking it is severe"),
+          open && h("button", { type: "button", disabled: i === 0, onclick: () => { [rules[i - 1], rules[i]] = [rules[i], rules[i - 1]]; drawRules(); } }, "Move up"),
+          open && h("button", { type: "button", onclick: () => { rules.splice(i, 1); drawRules(); } }, "Remove"))); }));
+      drawRules();
+      const name = (id) => { const x = b.rules.find((y) => y.id === id); return x ? x.text : id; };
+      return card({ draft: "Draft", approved: "Rulebook in use", replaced: "Earlier rulebook" }[b.status], `Read from the policy by ${b.model}, asked for by ${b.created_by}, ${when(b.at)}${b.approved_by ? `; approved by ${b.approved_by}` : ""}. An earlier rule wins over a later one.`,
+        list, b.past && b.past.clashes.length > 0 && h("div", {}, h("h3", {}, "Rules that ask for different things"), h("ul", {}, b.past.clashes.map((x) => h("li", {}, `"${name(x.first)}" and "${name(x.second)}" both applied to ${plural(x.tasks, "past task")}. The first one wins; change the order if that is wrong.`)))),
+        b.questions.length > 0 && h("div", {}, h("h3", {}, "The policy leaves open"), h("ul", {}, b.questions.map((q) => h("li", {}, q)))),
+        b.dropped.length > 0 && h("div", {}, h("h3", {}, "Left out"), h("ul", {}, b.dropped.map((d) => h("li", {}, `${d.text} (${d.why})`)))),
+        h("details", {}, h("summary", {}, "The policy as given"), h("pre", {}, b.policy)),
+        open && h("div", { class: "row" }, button("Save", async () => { await save(); await render(); }),
+          can && button("Approve", async () => { if (await agree("Put this rulebook to work? Its guards act on live tasks within seconds. Your name is recorded.", "Approve")) { await save(); await api(`rulebook/${b.book_id}/approve`, {}); await render(); } }, { class: "main" })),
+        b.status === "approved" && h("p", { class: "small" }, r.judge ? mark("good", "The judge agrees with your experts on this rulebook") : mark("wait", "The AI judge isn't grading with it yet"), !r.judge && ` Exact rules work already. The judge must first agree with two experts on at least 100 answers: agenteval rubric labels ${b.book_id} --out labels.jsonl`));
+    };
+    return [heading("Rulebook", "Your policy in your own words, put to work: exact rules stop wrong actions and check every answer, and the rest guide the AI judge. Nothing counts until a person approves it."),
+      card("Start from a policy", "The text goes to the model you choose, with the names of the fields your tools return. Each rule is tried on past work before anyone approves it.", h("div", { class: "form" }, h("label", { for: "b-text" }, "Policy"), text, h("div", { class: "row" }, h("label", { for: "b-file" }, "Or a text file"), file), h("div", { class: "row" }, h("label", { for: "b-owner" }, "Owner of these rules"), owner, h("label", { for: "b-model" }, "Model"), model,
+        button("Read the policy", async () => { await api("rulebook", { model: model.value, text: text.value, owner: owner.value }); await render(); }, { class: "main" })))),
+      r.books.map(one)];
+  } },
+
   rubrics: { name: "Rubrics", needs: "review", async draw() {
     const r = await api("rubrics");
     const can = allowed("rubrics", "release");

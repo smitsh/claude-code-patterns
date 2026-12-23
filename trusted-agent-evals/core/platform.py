@@ -82,8 +82,16 @@ class Platform:
             models.pop(name)
 
     def refresh_judge(self) -> None:
-        """Use JUDGE_RUBRIC if it is set, and otherwise the rubric that was approved last."""
+        """Grade with the approved rulebook, and with a judge if one is set up.
+
+        The judge reads JUDGE_RUBRIC if that is set, and otherwise the rubric that was approved last.
+        """
+        from graders import rulebook
+
+        book = rulebook.current(self)
+        rules = [rulebook.RulebookGrader(book["rules"])] if book else []
         if not self.settings.judge_model:
+            self.adapter.extra_graders = rules
             return
         from graders import rubric
         from graders.judge import JudgeGrader
@@ -94,12 +102,19 @@ class Platform:
         elif approved:
             text = rubric.as_text(approved["criteria"])
         else:
-            self.adapter.extra_graders = []
+            self.adapter.extra_graders = rules
             return
         self.adapter.extra_graders = [
+            *rules,
             JudgeGrader(self.store, self.catalog, self.transport, self.settings.judge_model, text,
                         not_for_calibration=approved["read_tasks"] if approved else None)
         ]  # fmt: skip
+
+    def rule_guards(self):
+        from graders import rulebook
+
+        book = rulebook.current(self)
+        return rulebook.guards(self.adapter.domain, book["rules"]) if book else []
 
     @property
     def simulated(self) -> bool:
@@ -125,4 +140,5 @@ class Platform:
         engine = self.live_engine()
         tracker = Tracker(self.store, self.adapter, engine.counters)
         guards = Guards(self.store, self.adapter, self.settings.hold_wait_s)
+        guards.rulebook = self.rule_guards
         return create_app(engine, tracker, guards, self.settings.gateway_token), engine, tracker, guards

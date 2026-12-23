@@ -8,7 +8,7 @@ from adapters.demo.data import make_ticket
 from console.demo import QUIRKS
 from core.config import Config
 from core.engine import RunState
-from core.store import Refused, decision, tool_call
+from core.store import Refused, decision, task, tool_call
 from gate import stats
 from gate.gate import Policy, approve, compare, decide, freeze, rollback
 from graders.judge import JudgeGrader

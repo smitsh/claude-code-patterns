@@ -78,7 +78,9 @@ def _live_batch(settings: Settings, numbers: list[int], outage: bool = False) ->
     if outage:
         p.transport.outages.add("provider-a")
     tracker = Tracker(p.store, p.adapter, engine.counters)
-    app = create_app(engine, tracker, Reviewer(p.store, p.adapter), settings.gateway_token)
+    guards = Reviewer(p.store, p.adapter)
+    guards.rulebook = p.rule_guards
+    app = create_app(engine, tracker, guards, settings.gateway_token)
     http = TestClient(app)
     for n in numbers:
         run_case(http, settings.gateway_token, scenario, n)

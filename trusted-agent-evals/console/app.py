@@ -21,7 +21,7 @@ from core.store import Refused, audit, now, registry
 from gate import rollout
 from gate.gate import rollback
 from gateway.guard import decide_hold
-from graders import rubric
+from graders import rubric, rulebook
 from graders.rubric import Criterion
 from optimize import modelday
 from optimize.whatif import Change
@@ -76,6 +76,16 @@ class Draft(BaseModel):
 
 class Rules(BaseModel):
     criteria: list[Criterion]
+
+
+class PolicyText(BaseModel):
+    model: str
+    text: str
+    owner: str = ""
+
+
+class Book(BaseModel):
+    rules: list[rulebook.Rule]
 
 
 class Outage(BaseModel):
@@ -241,6 +251,30 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
     def approve_rubric(rubric_id: str, user: Annotated[User, may("release")]):
         rubric.approve(p, rubric_id, user.name)
         log(user, "approved rubric", rubric_id)
+        return {}
+
+    # -- the rulebook ---------------------------------------------------------------------
+
+    @app.get("/api/rulebook")
+    def rulebooks(user: Annotated[User, may("review")]):
+        return data.rulebooks(p)
+
+    @app.post("/api/rulebook")
+    def draft_rulebook(body: PolicyText, user: Annotated[User, may("review")]):
+        book_id = rulebook.draft(p, body.model, body.text, body.owner, user.name)
+        log(user, "drafted rulebook from a policy", book_id)
+        return {"id": book_id}
+
+    @app.post("/api/rulebook/{book_id}")
+    def edit_rulebook(book_id: str, body: Book, user: Annotated[User, may("review")]):
+        rulebook.edit(p, book_id, body.rules, user.name)
+        log(user, "edited rulebook", book_id)
+        return {}
+
+    @app.post("/api/rulebook/{book_id}/approve")
+    def approve_rulebook(book_id: str, user: Annotated[User, may("release")]):
+        rulebook.approve(p, book_id, user.name)
+        log(user, "approved rulebook", book_id)
         return {}
 
     # -- customer content ------------------------------------------------------------------

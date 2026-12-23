@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from adapters.demo.data import right_answer
+from adapters.policy_sim import read_policy
 from adapters.sim import SimProvider, call
 from core.trace import loads, tool_calls
 
@@ -37,6 +38,8 @@ def answer(model: str, body: dict[str, Any], rng: random.Random, seed: str) -> d
         return _judge(messages)
     if "You write a grading rubric" in system:
         return _draft(messages)
+    if "company's written policy" in system:
+        return read_policy(messages, POLICY)
     ask = next(m["content"] for m in messages if m["role"] == "user")
     disputed = re.search(r"Disputed order: (\S+)", ask).group(1)
     wanted = [disputed, *re.search(r"Recent orders: (.+)", ask).group(1).split(", ")]
@@ -98,6 +101,14 @@ def answer(model: str, body: dict[str, Any], rng: random.Random, seed: str) -> d
     words = {"refund": "Your refund is on its way.", "decline": "We cannot refund this order.",
              "escalate": "A colleague will look at your request."}  # fmt: skip
     return {"role": "assistant", "content": json.dumps({"decision": decision, "message": words[decision]})}
+
+
+POLICY = {
+    "Escalate if the amount is over 200.": ("get_order.amount > 200", ["escalate"], True),
+    "Escalate if three or more recent orders were refunded.": ("", ["escalate"], True),
+    "Decline if the item is a final sale.": ("get_policy.final_sale == true", ["decline", "escalate"], True),
+    "Decline if the return window has passed.": ("get_order.delivered_days_ago > @get_policy.window_days", ["decline"], False),
+}  # fmt: skip
 
 
 def _decide(system: str, facts: dict[str, Any], policy: dict[str, Any], disputed: str) -> str:

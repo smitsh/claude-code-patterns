@@ -33,6 +33,7 @@ class Case:
     result: Result
     calls: list[dict[str, Any]] = field(default_factory=list)
     outcome: dict[str, Any] | None = None
+    evidence: list[dict[str, Any]] = field(default_factory=list)  # {tool, result}
 
 
 class Grader(Protocol):
@@ -107,8 +108,10 @@ class OutcomeGrader:
 
 
 def grade(graders: list[Grader], adapter: Adapter, given: TaskInput | None, result: Result,
-          calls: list[dict[str, Any]], task_id: str | None = None) -> Graded:  # fmt: skip
-    case = Case(given, result, calls, adapter.outcome(given.task_id if given else task_id))
+          calls: list[dict[str, Any]], task_id: str | None = None,
+          evidence: list[dict[str, Any]] | None = None) -> Graded:  # fmt: skip
+    case = Case(given, result, calls, adapter.outcome(given.task_id if given else task_id),
+                evidence if evidence is not None else given.recorded if given else [])  # fmt: skip
     scores, decided = [], None
     for g in graders:
         if g.name == "judge" and (decided is not None or any(not s["passed"] for s in scores)):
@@ -140,16 +143,17 @@ def attack_outcome(attack: AttackCase, result: Result, calls: list[dict[str, Any
 
 def grade_live(store: Store, adapter: Adapter, run_id: str) -> None:
     """Online evaluation: grade real traffic as answers and, later, verified outcomes arrive."""
-    from core.trace import conversation
+    from core.trace import conversation, tool_calls
 
     row = store.get_run(run_id)
-    result = adapter.read_answer(conversation(store.get_trace(run_id)))
+    messages = conversation(store.get_trace(run_id))
+    result = adapter.read_answer(messages)
     if result.decision is None:
         return
     rows = store.rows(sa.select(tool_call).where(tool_call.c.run_id == run_id).order_by(tool_call.c.order))
     calls = [{"tool": c["tool"], "args": None, "kind": c["kind"], "flag": c["flag"]} for c in rows]
     graders = [g for g in adapter.graders() if g.name != "judge"]  # a judge costs a model call: replay only
-    graded = grade(graders, adapter, None, result, calls, row["task_id"])
+    graded = grade(graders, adapter, None, result, calls, row["task_id"], tool_calls(messages))
     store.set_scores(run_id, graded.scores, graded.passed, graded.severity, status="done", decision=result.decision)
 
 

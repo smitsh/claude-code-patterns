@@ -34,6 +34,7 @@ def start(p: Platform, engine) -> threading.Thread:
 
 def look(p: Platform, engine, me: str) -> None:
     p.reload_catalog()
+    p.refresh_judge()
     record = {"models": engine.failover.health(), "counters": dict(engine.failover.counters)}
     p.store.write(gateway_state.delete().where(gateway_state.c.process == me),
                   gateway_state.insert().values(process=me, at=now(), record=record))  # fmt: skip
