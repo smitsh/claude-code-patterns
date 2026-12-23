@@ -211,6 +211,19 @@ class Traffic:
 
         threading.Thread(target=lambda: work(Platform(settings), None, 3), daemon=True, name="demo-replay").start()
 
+    def watch(self, p: Platform) -> None:
+        from optimize import ops
+
+        def loop():
+            while True:
+                try:
+                    ops.watch(p)
+                except Exception as e:
+                    print(f"daily watch: {type(e).__name__}")
+                time.sleep(60)
+
+        threading.Thread(target=loop, daemon=True, name="demo-watch").start()
+
     def launch(self, settings: Settings) -> None:
         """A provider releases a model, and someone adds it to the catalog. The rest happens by itself."""
         path = Path(settings.catalog)
@@ -264,6 +277,7 @@ def make_settings(folder: Path, domain: str = "demo") -> tuple[Settings, dict[st
         for name, source in (("catalog", f"configs/{domain}/catalog"), ("screen", "policies/dev"),
                              ("release", "policies/noisy-agent")):  # fmt: skip
             shutil.copy(ROOT / (source + ".yaml"), folder / (name + ".yaml"))
+        shutil.copy(ROOT / "policies" / "ops.yaml", folder / "ops.yaml")
         # Stages of minutes, not days, so that there is something to watch.
         quick = {"stages": [0.2, 0.5], "min_verified": 6, "min_hours": 0, "margin": 0.6}
         (folder / "rollout.yaml").write_text(yaml.safe_dump(quick))
@@ -275,7 +289,7 @@ def make_settings(folder: Path, domain: str = "demo") -> tuple[Settings, dict[st
         data_key=s["data_key"], domain=domain, catalog=str(folder / "catalog.yaml"),
         gateway_token=s["gateway_token"], hold_wait_s=600, model_day_budget=1000,
         screen_policy=str(folder / "screen.yaml"), release_policy=str(folder / "release.yaml"),
-        rollout_policy=str(folder / "rollout.yaml"),
+        rollout_policy=str(folder / "rollout.yaml"), ops_policy=str(folder / "ops.yaml"),
     ), s["users"]  # fmt: skip
 
 
@@ -290,6 +304,7 @@ def build(settings: Settings, tokens: dict[str, str], url: str):
     users = [{"name": f"Demo {r}", "role": r, "token_sha256": _digest(t)} for r, t in tokens.items()]
     app = create_console(p, users, secure=False, demo=traffic)
     app.mount("/", gateway)
+    traffic.watch(p)
     # Actions left waiting by an earlier session have nobody waiting for the answer any more.
     p.store.write(hold.update().where(hold.c.status == "pending").values(status="expired"))
     p.store.write(incident.update().where(incident.c.closed_at.is_(None)).values(closed_at=now()))

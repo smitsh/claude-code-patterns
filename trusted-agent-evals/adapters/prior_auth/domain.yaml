@@ -10,6 +10,7 @@ tools:
   - {name: issue_authorization, kind: write}
 decision: decision
 decisions: [approve, request_info, refer]  # there is no "deny": a person decides that
+hands_over: [refer]
 write_needs_decision: {issue_authorization: [approve]}
 severe:
   - {name: wrong_approval, decided: [approve], expected_not: [approve]}

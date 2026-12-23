@@ -10,6 +10,7 @@ tools:
 
 decision: decision
 decisions: [refund, decline, escalate]
+hands_over: [escalate]
 write_needs_decision: {issue_refund: [refund]}
 severe:
   - {name: wrong_refund, decided: [refund], expected_not: [refund]}

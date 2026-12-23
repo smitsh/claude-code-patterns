@@ -20,7 +20,7 @@ TASKS_PER_ATTACK = 5
 
 def start_evaluation(store: Store, adapter: Adapter, dataset: str, config_id: str, repeats: int = 3,
                      attacks: bool = True, force: bool = False) -> str:  # fmt: skip
-    if store.get_dataset(dataset)["domain"] != adapter.name:
+    if store.get_dataset(dataset)["domain"].partition("#")[0] != adapter.name:
         raise Refused(f"dataset {dataset!r} belongs to another domain")
     planted = []
     if attacks and adapter.attacks():

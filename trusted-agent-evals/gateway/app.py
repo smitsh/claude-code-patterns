@@ -16,6 +16,7 @@ import httpx
 from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from connectors.sync import add_signal, when
 from core.config import UnknownModel
 from core.engine import Engine, RunState, no_room, tokens_of
 from core.failover import NoCapacity, should_move
@@ -23,7 +24,7 @@ from core.store import Refused
 from core.stream import Assembler, to_events
 from core.trace import infer_step
 from gateway.guard import Guards
-from gateway.tracker import PLAIN, Tracker
+from gateway.tracker import PLAIN, OverBudget, Tracker
 from replay.capture import add_outcomes
 
 log = logging.getLogger("gateway")
@@ -64,6 +65,20 @@ def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> 
         except Refused as e:
             raise HTTPException(422, str(e)) from e
 
+    @app.post("/v1/signals")
+    def signals(rows: Annotated[list[dict[str, Any]], Body()], authorization: Annotated[str, Header()] = ""):
+        """Hints from any system that can call a webhook, such as Segment: {external_id, source, value, at}."""
+        check(authorization)
+        if any(not r.get("external_id") or not r.get("source") or r.get("value") is None for r in rows):
+            raise HTTPException(422, "each signal needs external_id, source and value")
+        counts = {"matched": 0, "unmatched": 0, "known": 0}
+        for r in rows:
+            found = add_signal(
+                tracker, str(r["external_id"]), str(r["source"])[:80], str(r["value"]), when(r.get("at"))
+            )
+            counts[found] += 1
+        return counts
+
     @app.post("/v1/chat/completions")
     def chat(request: Request, body: Annotated[dict[str, Any], Body()], authorization: Annotated[str, Header()] = ""):
         check(authorization)
@@ -76,6 +91,9 @@ def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> 
         run_id = None
         try:
             run_id, state = tracker.open(body, dict(request.headers))
+        except OverBudget as e:
+            error = {"message": str(e), "type": "budget"}  # 403, because a client would keep retrying a 429
+            return JSONResponse({"error": error}, 403)
         except Exception:
             log.exception("could not track this call; forwarding it untraced")
             engine.counters["untracked"] += 1

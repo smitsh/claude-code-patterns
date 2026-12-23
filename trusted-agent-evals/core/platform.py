@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -37,6 +39,7 @@ class Settings:
     model_day_budget: float = 0.0  # USD that one new-model test may cost; 0 turns the automatic tests off
     screen_policy: str = str(POLICIES / "dev.yaml")
     rollout_policy: str = str(POLICIES / "rollout.yaml")
+    ops_policy: str = str(POLICIES / "ops.yaml")
     gateway_replicas: int = 1  # gateway processes that share the providers' limits
     max_wait_s: float = 15.0  # how long a call may wait for room before it is refused
     failover_start_rps: float = 5.0  # first pace of calls that move to a backup; it doubles every 10 seconds
@@ -67,6 +70,7 @@ class Platform:
         self.catalog = Catalog.model_validate(yaml.safe_load(Path(settings.catalog).read_text()))
         self.adapter: DomainAdapter = open_adapter(settings.domain, self.store)
         self.transport = Transport()
+        self._spent: tuple[float, Any, dict[str, float]] = (-1e9, None, {})
         self.refresh_judge()
 
     def reload_catalog(self) -> None:
@@ -110,6 +114,23 @@ class Platform:
                         not_for_calibration=approved["read_tasks"] if approved else None)
         ]  # fmt: skip
 
+    def check_budget(self, agent: str | None) -> None:
+        """Refuse a new task once a hard daily budget is used up. Sums are at most ten seconds old."""
+        from gateway.tracker import OverBudget
+        from optimize import ops
+
+        at, policy, spent = self._spent
+        if time.monotonic() - at > 10:
+            policy = ops.load(self.settings.ops_policy)
+            spent = ops.spent_today(self.store, self.adapter.name) if policy.budgets else {}
+            self._spent = (time.monotonic(), policy, spent)
+        for name, b in policy.budgets.items():
+            used = sum(spent.values()) if name == "*" else spent.get(name, 0.0) if name == (agent or "unnamed") else 0.0
+            if b.hard and used >= b.usd_per_day:
+                raise OverBudget(
+                    f"today's budget of ${b.usd_per_day:,.2f} for {'all agents' if name == '*' else name} is used up"
+                )
+
     def rule_guards(self):
         from graders import rulebook
 
@@ -139,6 +160,7 @@ class Platform:
             raise SystemExit("GATEWAY_TOKEN must be set, with at least 16 characters")
         engine = self.live_engine()
         tracker = Tracker(self.store, self.adapter, engine.counters)
+        tracker.over_budget = self.check_budget
         guards = Guards(self.store, self.adapter, self.settings.hold_wait_s)
         guards.rulebook = self.rule_guards
         return create_app(engine, tracker, guards, self.settings.gateway_token), engine, tracker, guards

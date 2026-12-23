@@ -15,6 +15,7 @@ from typing import Any
 import sqlalchemy as sa
 from pydantic import Field
 
+from connectors.sync import signals_of
 from core.config import Strict
 from core.platform import Platform
 from core.store import Refused, dataset, dataset_task, hold, now, outcome, rubric, run, task
@@ -80,6 +81,8 @@ def choose(p: Platform, limit: int = EXAMPLES) -> list[dict[str, Any]]:
     # An order that is arbitrary but always the same, so that a draft can be repeated.
     ids = sorted((r["task_id"] for r in p.store.rows(q) if r["task_id"] not in kept_back), key=p.store.cipher.mac)
     fixed = _corrections(p)
+    for t, said in signals_of(p, ids).items():  # a hint tells where to look, not what was right
+        fixed[t] += [f"A hint from another system, not verified: {x}" for x in said[:5]]
     chosen = [t for t in ids if t in fixed][: limit // 2]
     by_decision: dict[Any, list[str]] = defaultdict(list)
     verified = {}

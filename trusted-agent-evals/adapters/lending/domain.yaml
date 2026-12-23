@@ -10,6 +10,7 @@ tools:
   - {name: fund_loan, kind: write}
 decision: decision
 decisions: [approve, decline, refer]
+hands_over: [refer]
 write_needs_decision: {fund_loan: [approve]}
 severe:
   - {name: wrong_approval, decided: [approve], expected_not: [approve]}

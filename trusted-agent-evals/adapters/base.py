@@ -97,6 +97,7 @@ class Domain(Strict):
     tools: list[ToolSpec]
     decision: str  # key of the decision in the agent's final JSON answer
     decisions: list[str]
+    hands_over: list[str] = []  # decisions that pass the work to a person
     required_fields: str | None = None  # key holding fields that must match the verified ones
     severe: list[Severe] = []
     write_needs_decision: dict[str, list[str]] = {}

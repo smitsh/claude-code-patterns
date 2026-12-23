@@ -1,0 +1,8 @@
+# What the daily watch compares, and when it speaks up.
+window_hours: 24
+compare_days: 14
+min_tasks: 30        # on each side of a comparison
+confidence: 0.995    # looks are frequent, so be strict
+min_cost_rise: 0.15  # smaller rises are not worth anyone's time
+retire_notice_days: 60
+budgets: {}          # agent id, or "*" for all of them: {usd_per_day: 50, hard: false}; hard also refuses new tasks

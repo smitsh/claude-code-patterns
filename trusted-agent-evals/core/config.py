@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
@@ -120,6 +121,7 @@ class Model(Strict):
     timeout_s: float = 60
     backups: list[str] = []  # share its tasks when this model fails
     limits: Limits = Limits()
+    retires_on: date | None = None  # the day its provider switches it off, if announced
     allow_unproven_backups: bool = False  # true: accept a backup that has not passed the gate
     prices: Prices
     size: Literal["large", "small"] = "large"

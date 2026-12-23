@@ -56,7 +56,9 @@ def test_the_whole_loop_from_the_command_line(cli, world, tmp_path):
     bug.write_text('config_id: bug\nprompts: {"Decline if the item is a final sale.\\n": ""}\n')
     bad = cli("run", "--dataset", "test", "--config", bug, "--repeats", 1)[1]
     assert cli("gate", "--baseline", base, "--candidate", bad, "--policy", policy)[0] == 1
-    assert cli("approve", decision, "--by", "Ana")[1] == "fix-stable-prefix is live for new tasks"
+    assert cli("approve", decision, "--by", "Ana")[1].startswith("fix-stable-prefix now gets 5% of new tasks")
+    assert cli("rollback")[1] == "new tasks now use the agent as it is"  # ends the rollout
+    assert cli("approve", decision, "--by", "Ana", "--at-once")[1] == "fix-stable-prefix is live for new tasks"
     assert cli("rollback")[1] == "new tasks now use the agent as it is"
     assert cli("rollback")[0] == 2
 

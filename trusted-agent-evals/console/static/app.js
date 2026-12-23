@@ -151,6 +151,83 @@ const verdict = (r) => (r.severity ? mark("bad", words(r.severity)) : r.passed =
 // -- screens --------------------------------------------------------------------------------
 
 const screens = {
+  today: { name: "Today", needs: "overview", live: true, async draw() {
+    const items = await api("today");
+    const tone = { urgent: ["bad", "Now"], soon: ["wait", "Soon"], info: ["good", "When you like"] };
+    return [heading("Today", "Everything that needs a person, and nothing else. An item disappears once its cause is gone."),
+      items.length ? items.map((x) => card(x.title, null, h("p", {}, mark(...tone[x.level]), " ", x.detail), h("p", {}, h("strong", {}, "What to do: "), x.action),
+        h("div", { class: "row" }, x.screen && allowed(x.screen) && h("a", { href: "#" + x.screen }, `Open ${screens[x.screen].name}`), x.since && h("span", { class: "small muted" }, `Since ${when(x.since)}`),
+          x.alert_id && me.may.includes("review") && button("I've dealt with it", async () => { await api(`alerts/${x.alert_id}/seen`, {}); await render(); })))) : card(null, null, h("p", {}, mark("good", "Nothing needs you right now")))];
+  } },
+
+  business: { name: "Business results", needs: "overview", async draw() {
+    const r = await api("business"), can = allowed("business", "release"), i = { ...r.inputs };
+    const names = { hourly_cost: "Cost of an hour of staff time ($)", minutes_per_case: "Minutes for a person to do one case", minutes_per_review: "Minutes to review a held action", minutes_per_rework: "Minutes to put a wrong answer right", cost_per_severe_error: "Cost of one severe error ($)" };
+    const costs = { models: "Models", reviews: "Reviewing held actions", handed_over: "Cases passed on to a person", rework: "Putting wrong answers right", severe: "Severe errors" };
+    return [heading("Business results", `What the last ${r.window_days} days cost and delivered, with people's time included.`),
+      r.ready ? h("div", { class: "tiles" }, tile("Cost per case solved by the agent", r.per_resolved === null ? none : money(r.per_resolved), `Of which models: ${money(r.model_cost_per_case)} a case`),
+        tile("Saved against doing it all by hand", money(r.saved), `By hand: ${money(r.by_people)}. With the agent: ${money(r.total)}`), tile("Staff time saved", plural(r.hours_saved, "hour"), "After reviews, rework and cases passed on"),
+        tile("Solved without a person", count(r.resolved), `Of ${plural(r.cases, "finished case")}`)) : card("Fill in your own figures first", null, h("p", {}, "The console knows what models cost, not what your people's time costs. No result is shown until you give at least the first two figures.")),
+      h("div", { class: "split" }, r.ready && card("Where the money goes", null, table([["", (x) => costs[x[0]]], ["Cost", (x) => money(x[1]), true]], Object.entries(r.costs))),
+        card("Your figures", can ? null : "An approver can change these.", h("div", { class: "form" }, Object.entries(names).map(([k, t]) => h("label", {}, t, h("input", { type: "number", min: 0, step: "any", value: i[k], disabled: !can, oninput: (e) => { i[k] = Number(e.target.value) || 0; } }))),
+          can && button("Save", async () => { await api("business", i); await render(); }, { class: "main" })))),
+      h("p", { class: "small muted" }, `How this is worked out: ${count(r.verified)} of ${plural(r.cases, "finished case")} have a verified outcome, and the rest are assumed to go the same way. Cases passed on are charged as if a person did them from the start. ${r.unfinished ? `${plural(r.unfinished, "unfinished task")} not counted.` : ""}`)];
+  } },
+
+  hints: { name: "Worth a look", needs: "review", live: true, async draw() {
+    const r = await api("hints");
+    return [heading("Worth a look", "Other systems hint that something went wrong here, such as a reopened ticket or an error, and nobody has verified the outcome. A hint never counts by itself; your answer does."),
+      r.tasks.length ? card(null, null, r.tasks.map((x) => { const pick = h("select", { "aria-label": "Right answer" }, r.decisions.map((d) => h("option", { value: d, ...(d === x.decision ? { selected: true } : {}) }, d))), note = h("input", { type: "text", "aria-label": "Why", placeholder: "Why (optional)" });
+        return h("div", { class: "case wide" }, h("div", {}, h("strong", {}, x.run_id ? h("a", { href: "#traces/" + x.run_id }, x.task || "Task") : x.task), ` The agent decided ${x.decision || "nothing"}.`, h("ul", { class: "small" }, x.signals.slice(-4).map((s) => h("li", {}, s)))),
+          h("div", { class: "row" }, pick, note, button("This is right", async () => { await api("hints/" + x.task_id, { decision: pick.value, note: note.value || null }); await render(); }))); })) : card(null, null, h("p", { class: "muted" }, "Nothing to look at. Hints arrive from your connections, or from any system that posts to /v1/signals."))];
+  } },
+
+  connectors: { name: "Connections", needs: "review", async draw() {
+    const r = await api("connectors"), can = allowed("connectors", "release");
+    const about = { outcomes: "Verified outcomes: grade tasks", signals: "Hints: show where to look", documents: "A policy: for the rulebook", traces: "Past agent work: to replay" };
+    const form = h("div", { class: "form" }), result = h("div", {});
+    const show = (k) => {
+      const f = {}, text = (key, label, value = "", hint = "") => h("label", {}, label, (f[key] = h("input", { type: "text", value, placeholder: hint })));
+      const use = h("select", {}, k.gives.map((g) => h("option", { value: g }, about[g])));
+      const read = () => { const pairs = Object.fromEntries((f.values ? f.values.value : "").split(",").map((x) => x.split("=").map((y) => y.trim())).filter((x) => x.length === 2 && x[0]));
+        return { name: f.name.value.trim(), type: k.type, use: use.value, settings: Object.fromEntries(k.settings.map((s) => [s, f["s:" + s].value.trim()])), secrets: Object.fromEntries(k.secrets.map((s) => [s, f["k:" + s].value.trim()])),
+          mapping: { external_id: f.external_id ? f.external_id.value : "external_id", at: f.at && f.at.value ? f.at.value : null, value: f.value ? f.value.value || null : null, values: use.value === "outcomes" ? pairs : {} } }; };
+      const maps = k.gives.includes("signals");
+      form.replaceChildren(h("h3", {}, k.title), k.note ? h("p", { class: "small muted" }, k.note) : "", h("label", {}, "What it is for", use), text("name", "Name", k.type), ...k.settings.map((s) => text("s:" + s, s.replaceAll("_", " "))),
+        ...k.secrets.map((s) => text("k:" + s, `Environment variable that holds the ${s.replaceAll("_", " ")}`, `${k.type}_${s}`.toUpperCase())),
+        ...(maps ? [text("external_id", "Field with the case number", k.fields.external_id || "external_id"), text("at", "Field with the time", k.fields.at || ""), text("value", "Field that says how it went", k.fields.value || ""), text("values", "For verified outcomes: what its values mean", "", `for example solved = ${r.decisions[0]}, reopened = ${r.decisions.at(-1)}`)] : []),
+        h("div", { class: "row" }, button("Try it", async () => { const t = await api("connectors/test", read()); result.replaceChildren(h("p", {}, `${plural(t.rows, "row")} read, ${count(t.matched)} belong to a task known here.`), t.values.length ? h("p", {}, `Values found: ${t.values.join(", ")}`) : "", h("details", {}, h("summary", {}, "Fields"), h("ul", { class: "small" }, Object.entries(t.fields).map(([n, y]) => h("li", {}, h("code", {}, n), ` ${y}`))))); }),
+          button("Save", async () => { await api("connectors", read()); await render(); }, { class: "main" })), result);
+      form.scrollIntoView({ block: "nearest" });
+    };
+    const groups = [...new Set(r.kinds.map((k) => k.group))];
+    return [heading("Connections", "Bring in what other systems know: verified outcomes, hints, policies and past agent work. Rows are matched to tasks by your own case number."),
+      r.connections.length > 0 && card("Connected", null, table([["Name", (x) => h("div", {}, x.connection.name, h("div", { class: "small muted" }, x.connection.type))], ["For", (x) => about[x.connection.use]], ["Last read", (x) => (!x.state.last ? "not yet" : h("div", {}, x.state.error ? mark("bad", "Failed") : mark("good", when(x.state.last)), h("div", { class: "small muted" }, x.state.error || Object.entries(x.state.counts || {}).map(([k, v]) => `${count(v)} ${k}`).join(", "))))],
+        ["", (x) => can && h("div", { class: "row" }, x.connection.use !== "documents" && button("Read now", async () => { await api(`connectors/${x.connection.name}/sync`, {}); await render(); }), button("Remove", async () => { if (await agree(`Remove ${x.connection.name}? What it already brought in stays.`, "Remove")) { await api(`connectors/${x.connection.name}/remove`, {}); await render(); } }))]], r.connections)),
+      can && card("Add a connection", "Secrets stay in environment variables; only their names are kept here.", groups.map((g) => h("div", {}, h("h3", {}, g), h("div", { class: "row" }, r.kinds.filter((k) => k.group === g).map((k) => h("button", { type: "button", onclick: () => show(k) }, k.title))))), form),
+      card("Anything else", null, h("p", {}, "Any system that can call a webhook, such as Segment, can post to ", h("code", {}, "/v1/outcomes"), " or ", h("code", {}, "/v1/signals"), " on the gateway. Alerts and daily numbers go out to Datadog, Splunk, New Relic, PagerDuty and Slack once their keys are set."))];
+  } },
+
+  edges: { name: "Invented cases", needs: "review", async draw() {
+    const r = await api("edges");
+    const waiting = r.cases.filter((x) => x.status === "proposed"), kept = r.cases.filter((x) => x.status === "confirmed");
+    const change = (x) => h("div", { class: "small muted" }, Object.entries(x.changes).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(", "));
+    return [heading("Invented cases", "Situations your past work never contained: right at a limit, or with two rules pulling different ways. They are finished tasks with a few facts changed, and stay apart from real work."),
+      card(null, null, h("div", { class: "row" }, r.rulebook ? button("Invent cases from the rulebook", async () => { await api("edges/invent", {}); await render(); }, { class: waiting.length ? "" : "main" }) : h("p", {}, "Approve a rulebook first: its limits show where the difficult cases are."),
+        kept.length > 0 && button(`Test the live setup on ${plural(kept.length, "case")}`, async () => { await api("edges/test", {}); await render(); }, { class: "main" }))),
+      waiting.length > 0 && card("What is the right answer?", "A case counts only once you have said so.", waiting.map((x) => { const pick = h("select", { "aria-label": "Right answer" }, r.decisions.map((d) => h("option", { value: d, ...(d === x.proposed ? { selected: true } : {}) }, d)));
+        return h("div", { class: "case wide" }, h("div", {}, h("strong", {}, x.what), change(x), h("div", { class: "small" }, x.proposed ? `The rulebook says ${x.proposed}: ${x.because}` : x.because)), h("div", { class: "row" }, pick, button("Confirm", async () => { await api("edges/" + x.task_id, { decision: pick.value }); await render(); }), button("Makes no sense", async () => { await api("edges/" + x.task_id, { decision: null }); await render(); }))); })),
+      kept.length > 0 && card("Confirmed", null, table([["Case", (x) => h("div", {}, x.what, change(x))], ["Right answer", (x) => h("div", {}, x.decided, h("div", { class: "small muted" }, x.decided_by))], ["Last test", (x) => (!x.last ? "not tested yet" : h("div", {}, x.last.passed ? mark("good", "Right") : mark("bad", x.last.decision ? `Answered ${x.last.decision}` : `No valid answer (${x.last.status})`), h("div", { class: "small muted" }, x.last.config)))]], kept))];
+  } },
+
+  evidence: { name: "Evidence", needs: "release", async draw() {
+    const days = h("select", { id: "e-days" }, [30, 90, 180, 365].map((d) => h("option", { value: d, ...(d === 90 ? { selected: true } : {}) }, `Last ${d} days`)));
+    return [heading("Evidence", "One file for auditors, risk and legal: who approved what, on which test results, and every action that was stopped or reviewed."),
+      card("Make a pack", "It holds no customer content. Each file is listed with its hash and the list is signed, so later changes can be found with agenteval evidence --check.", h("div", { class: "row" }, h("label", { for: "e-days" }, "Period"), days,
+        button("Download", async () => { const a = h("a", { href: `/api/evidence?days=${days.value}`, download: "" }); document.body.append(a); a.click(); a.remove(); }, { class: "main" }))),
+      card("What is in it", null, h("ul", {}, ["A one-page summary", "Every release test with its results, checks and approver", "Every gradual rollout, stage by stage", "Every action that was stopped, or that a person allowed or refused", "Outages and where calls went", "The console's log of who did what", "The rulebooks, judge rubrics, agent rules and approved models"].map((x) => h("li", {}, x))))];
+  } },
+
   overview: { name: "Overview", needs: "overview", live: true, async draw() {
     const o = await api("overview");
     const before = o.before.cost_per_task, after = o.after && o.after.cost_per_task;
@@ -370,7 +447,8 @@ const screens = {
   } },
 
   rulebook: { name: "Rulebook", needs: "review", async draw() {
-    const r = await api("rulebook");
+    const [r, linked] = await Promise.all([api("rulebook"), api("connectors")]);
+    const papers = linked.connections.filter((x) => x.connection.use === "documents");
     const can = allowed("rulebook", "release");
     const model = h("select", { id: "b-model" }, r.models.map((m) => h("option", { value: m }, m)));
     const owner = h("input", { id: "b-owner", type: "text", placeholder: "for example Head of Returns" });
@@ -402,7 +480,7 @@ const screens = {
         b.status === "approved" && h("p", { class: "small" }, r.judge ? mark("good", "The judge agrees with your experts on this rulebook") : mark("wait", "The AI judge isn't grading with it yet"), !r.judge && ` Exact rules work already. The judge must first agree with two experts on at least 100 answers: agenteval rubric labels ${b.book_id} --out labels.jsonl`));
     };
     return [heading("Rulebook", "Your policy in your own words, put to work: exact rules stop wrong actions and check every answer, and the rest guide the AI judge. Nothing counts until a person approves it."),
-      card("Start from a policy", "The text goes to the model you choose, with the names of the fields your tools return. Each rule is tried on past work before anyone approves it.", h("div", { class: "form" }, h("label", { for: "b-text" }, "Policy"), text, h("div", { class: "row" }, h("label", { for: "b-file" }, "Or a text file"), file), h("div", { class: "row" }, h("label", { for: "b-owner" }, "Owner of these rules"), owner, h("label", { for: "b-model" }, "Model"), model,
+      card("Start from a policy", "The text goes to the model you choose, with the names of the fields your tools return. Each rule is tried on past work before anyone approves it.", h("div", { class: "form" }, h("label", { for: "b-text" }, "Policy"), text, h("div", { class: "row" }, h("label", { for: "b-file" }, "Or a text file"), file, papers.map((x) => button(`Read it from ${x.connection.name}`, async () => { text.value = (await api(`connectors/${x.connection.name}/read`, {})).text; }))), h("div", { class: "row" }, h("label", { for: "b-owner" }, "Owner of these rules"), owner, h("label", { for: "b-model" }, "Model"), model,
         button("Read the policy", async () => { await api("rulebook", { model: model.value, text: text.value, owner: owner.value }); await render(); }, { class: "main" })))),
       r.books.map(one)];
   } },

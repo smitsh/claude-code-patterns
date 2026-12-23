@@ -60,12 +60,19 @@ def cmd_run(p: Platform, a) -> None:
 
 
 def cmd_worker(p: Platform, a) -> None:
+    from connectors import sync as connectors
+    from optimize import ops
     from optimize.modelday import check
     from replay.evaluate import work
 
+    looked = -1e9
     while True:
         if p.settings.model_day_budget > 0 and not a.once:
             check(p)
+        if time.monotonic() - looked > 600:
+            looked = time.monotonic()
+            connectors.sync_all(p)
+            ops.watch(p)
         p.refresh_judge()  # a rubric may have been approved in the console since
         work(p, a.run)
         if a.once:
@@ -85,6 +92,73 @@ def cmd_model_day(p: Platform, a) -> None:
     for d in modelday.listing(p):
         if d["day_id"] in ids:
             print(f"{d['model']}: {d['record'].get('verdict', d['status'])}. {d['record'].get('why', '')}")
+
+
+def cmd_connect(p: Platform, a) -> None:
+    import yaml
+
+    from connectors import sync
+    from connectors.catalog import SPECS
+
+    if a.sub == "types":
+        for s in SPECS.values():
+            print(
+                f"{s.name:13} {s.group:26} {', '.join(s.gives):18} needs {', '.join((*s.settings, *s.free, *s.secrets))}"
+            )
+        print(
+            f"{'sql':13} {'Data and BI':26} {'outcomes, signals':18} needs query, and url with the database's address"
+        )
+    elif a.sub in ("add", "test"):
+        c = sync.Connection.model_validate(yaml.safe_load(Path(a.file).read_text()))
+        if a.sub == "add":
+            sync.save(p, c, a.by)
+        else:
+            r = sync.preview(p, c)
+            print(
+                f"{r['rows']} rows, {r['matched']} belong to a known task. Values: {', '.join(r['values']) or 'none'}"
+            )
+            print("\n".join(f"  {k}: {v}" for k, v in r["fields"].items()))
+    elif a.sub == "sync":
+        for x in sync.listing(p):
+            if x["connection"]["use"] != "documents":
+                state = sync.sync(p, x["connection"]["name"])
+                print(f"{x['connection']['name']}: {state['error'] or state['counts']}")
+
+
+def cmd_today(p: Platform, a) -> None:
+    from optimize import ops
+
+    ops.watch(p)
+    for x in ops.today(p) or [{"level": "", "title": "Nothing needs you right now", "detail": "", "action": ""}]:
+        print(f"{x['level']:7} {x['title']}. {x['detail']} {x['action']}")
+
+
+def cmd_evidence(p: Platform, a) -> None:
+    from console import evidence
+
+    if a.check:
+        problems = evidence.check(p, Path(a.check).read_bytes())
+        if problems:
+            raise Refused("; ".join(problems))
+        print("unchanged since it was made")
+    else:
+        Path(a.out).write_bytes(evidence.build(p, a.days, a.by))
+        print(a.out)
+
+
+def cmd_edges(p: Platform, a) -> None:
+    from optimize import edges
+
+    if a.sub == "invent":
+        print(f"{edges.invent(p, a.by)} new cases wait for a person to confirm the right answer")
+    elif a.sub == "test":
+        r = edges.test(p, a.config, a.processes)
+        print(f"{r['config']}: {r['right']} of {r['cases']} right")
+    else:
+        for e in edges.listing(p):
+            print(
+                f"{e['task_id'][:8]}  {e['status']:9}  {e['what']}  proposed: {e['proposed']}  decided: {e['decided']}"
+            )
 
 
 def cmd_rulebook(p: Platform, a) -> None:
@@ -339,6 +413,32 @@ def parser() -> argparse.ArgumentParser:
         for flags, kw in args:
             one.add_argument(*flags, **kw)
         one.set_defaults(fn=cmd_rubric, standalone=False)
+    for group, fn, about, subs in (
+        ("rulebook", cmd_rulebook, "Turn a written policy into rules", {
+            "draft": [arg("policy", help="text file"), arg("--model", required=True), arg("--owner", default=""),
+                      arg("--by", required=True)],
+            "show": [arg("id")], "approve": [arg("id"), arg("--by", required=True)]}),
+        ("connect", cmd_connect, "Bring in outcomes, hints, traces and policies from other systems", {
+            "types": [], "test": [arg("file", help="YAML")], "add": [arg("file"), arg("--by", required=True)], "sync": []}),
+        ("edges", cmd_edges, "Invent difficult cases from the rulebook's limits", {
+            "invent": [arg("--by", required=True)], "list": [], "test": [arg("--config"), jobs]}),
+    ):  # fmt: skip
+        sp = sub.add_parser(group, help=about).add_subparsers(dest="sub", required=True)
+        for name, args in subs.items():
+            one = sp.add_parser(name)
+            for flags, kw in args:
+                one.add_argument(*flags, **kw)
+            one.set_defaults(fn=fn, standalone=False)
+    add("today", cmd_today, "Everything that needs a person")
+    add(
+        "evidence",
+        cmd_evidence,
+        "Make or check the pack for auditors",
+        arg("--out", default="evidence.zip"),
+        arg("--days", type=int, default=90),
+        arg("--by", default="command line"),
+        arg("--check", metavar="FILE"),
+    )
     add("sample", cmd_sample, "Print redacted records for a check by hand", arg("-n", type=int, default=100))
     add("purge", cmd_purge, "Delete what is past its retention date")
     add("otel", cmd_otel, "Send recent spans to an OpenTelemetry collector", arg("--endpoint", required=True),

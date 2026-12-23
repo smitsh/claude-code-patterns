@@ -15,7 +15,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from console import data
+from connectors import sync as connectors
+from connectors.catalog import SPECS
+from connectors.sync import Connection
+from console import business, data, evidence
 from core.platform import Platform
 from core.store import Refused, audit, now, registry
 from gate import rollout
@@ -23,7 +26,7 @@ from gate.gate import rollback
 from gateway.guard import decide_hold
 from graders import rubric, rulebook
 from graders.rubric import Criterion
-from optimize import modelday
+from optimize import edges, modelday, ops
 from optimize.whatif import Change
 
 ROLES = {
@@ -76,6 +79,15 @@ class Draft(BaseModel):
 
 class Rules(BaseModel):
     criteria: list[Criterion]
+
+
+class Answer(BaseModel):
+    decision: str | None
+
+
+class Settled(BaseModel):
+    decision: str
+    note: str | None = None
 
 
 class PolicyText(BaseModel):
@@ -251,6 +263,108 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
     def approve_rubric(rubric_id: str, user: Annotated[User, may("release")]):
         rubric.approve(p, rubric_id, user.name)
         log(user, "approved rubric", rubric_id)
+        return {}
+
+    # -- the daily list, invented cases, business results, evidence ------------------------
+
+    @app.get("/api/today")
+    def today(user: Annotated[User, may("overview")]):
+        return ops.today(p)
+
+    @app.post("/api/alerts/{alert_id}/seen")
+    def alert_seen(alert_id: str, user: Annotated[User, may("review")]):
+        ops.seen(p, alert_id, user.name)
+        log(user, "closed alert", alert_id)
+        return {}
+
+    @app.get("/api/edges")
+    def edge_cases(user: Annotated[User, may("review")]):
+        return {
+            "cases": edges.listing(p),
+            "decisions": p.adapter.domain.decisions,
+            "rulebook": rulebook.current(p) is not None,
+        }
+
+    @app.post("/api/edges/invent")
+    def invent(user: Annotated[User, may("review")]):
+        made = edges.invent(p, user.name)
+        log(user, "invented cases", str(made))
+        return {"made": made}
+
+    @app.post("/api/edges/test")
+    def test_edges(user: Annotated[User, may("review")]):
+        return edges.test(p)
+
+    @app.post("/api/edges/{task_id}")
+    def confirm_edge(task_id: str, body: Answer, user: Annotated[User, may("review")]):
+        edges.confirm(p, task_id, body.decision, user.name)
+        log(user, "decided invented case", task_id)
+        return {}
+
+    @app.get("/api/business")
+    def business_results(user: Annotated[User, may("overview")]):
+        return business.results(p)
+
+    @app.post("/api/business")
+    def business_inputs(body: business.Inputs, user: Annotated[User, may("release")]):
+        business.save(p, body, user.name)
+        log(user, "changed business figures")
+        return {}
+
+    @app.get("/api/evidence")
+    def evidence_pack(user: Annotated[User, may("release")], days: int = 90):
+        pack = evidence.build(p, days, user.name)
+        log(user, "downloaded evidence pack", f"{days} days")
+        return Response(pack, media_type="application/zip",
+                        headers={"content-disposition": f'attachment; filename="evidence-{p.adapter.name}.zip"'})  # fmt: skip
+
+    # -- connectors ----------------------------------------------------------------------
+
+    @app.get("/api/connectors")
+    def connections(user: Annotated[User, may("review")]):
+        kinds = [{"type": s.name, "title": s.title, "group": s.group, "gives": s.gives, "settings": [*s.settings, *s.free],
+                  "secrets": s.secrets, "fields": s.fields, "note": s.note} for s in SPECS.values()]  # fmt: skip
+        kinds.append({"type": "sql", "title": "Database (SQL)", "group": "Data and BI", "gives": ["outcomes", "signals"],
+                      "settings": ["query"], "secrets": ["url"], "fields": {},
+                      "note": "Postgres, Redshift, Snowflake, BigQuery, Databricks, MySQL. "
+                              "Use an account that may only read."})  # fmt: skip
+        return {"kinds": kinds, "connections": connectors.listing(p), "decisions": p.adapter.domain.decisions}
+
+    @app.post("/api/connectors")
+    def add_connection(body: Connection, user: Annotated[User, may("release")]):
+        connectors.save(p, body, user.name)
+        log(user, "saved connection", body.name)
+        return {}
+
+    @app.post("/api/connectors/test")
+    def test_connection(body: Connection, user: Annotated[User, may("release")]):
+        log(user, "tested connection", body.name)
+        return connectors.preview(p, body)
+
+    @app.post("/api/connectors/{name}/sync")
+    def sync_connection(name: str, user: Annotated[User, may("release")]):
+        log(user, "synced connection", name)
+        return connectors.sync(p, name)
+
+    @app.post("/api/connectors/{name}/remove")
+    def remove_connection(name: str, user: Annotated[User, may("release")]):
+        connectors.remove(p, name)
+        log(user, "removed connection", name)
+        return {}
+
+    @app.post("/api/connectors/{name}/read")
+    def read_document(name: str, user: Annotated[User, may("review")]):
+        return {"text": connectors.document(p, name)}
+
+    @app.get("/api/hints")
+    def hints(user: Annotated[User, may("review")]):
+        log(user, "viewed hints")
+        return {"tasks": connectors.to_look_at(p), "decisions": p.adapter.domain.decisions}
+
+    @app.post("/api/hints/{task_id}")
+    def settle(task_id: str, body: Settled, user: Annotated[User, may("review")]):
+        connectors.settle(p, task_id, body.decision, user.name, body.note)
+        log(user, "verified outcome", task_id)
         return {}
 
     # -- the rulebook ---------------------------------------------------------------------

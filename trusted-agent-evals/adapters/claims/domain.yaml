@@ -16,6 +16,7 @@ tools:
 
 decision: recommendation
 decisions: [approve, request_information, escalate]
+hands_over: [escalate]
 required_fields: fields
 severe:
   - {name: wrong_approval, decided: [approve], expected_not: [approve]}

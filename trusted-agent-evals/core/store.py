@@ -256,6 +256,37 @@ alert = Table(
     Column("last_at", TS, nullable=False),
     Column("seen_by", String),
 )  # fmt: skip
+edge = Table(
+    "edge", md,  # invented cases, kept apart from real work
+    Column("task_id", ForeignKey("task.task_id"), primary_key=True),
+    Column("domain", String, nullable=False, index=True),
+    Column("what", String, nullable=False),
+    Column("changes", JSON, nullable=False),
+    Column("proposed", String),
+    Column("because", Text, nullable=False),
+    Column("status", String, nullable=False),  # proposed | confirmed | dropped
+    Column("decided", String),
+    Column("decided_by", String),
+    Column("last", JSON),  # how the setup did when it was last tested
+    Column("created_at", TS, nullable=False),
+    Column("created_by", String, nullable=False),
+)  # fmt: skip
+signal = Table(
+    "signal", md,  # hints from other systems; they never grade a task
+    Column("id", Integer, primary_key=True),
+    Column("task_id", ForeignKey("task.task_id"), nullable=False, index=True),
+    Column("source", String, nullable=False),
+    Column("value", Text, nullable=False),  # encrypted
+    Column("at", TS, nullable=False),
+    Column("print", String, nullable=False, unique=True),
+)  # fmt: skip
+setting = Table(
+    "setting", md,
+    Column("key", String, primary_key=True),
+    Column("value", JSON, nullable=False),
+    Column("by", String, nullable=False),
+    Column("at", TS, nullable=False),
+)  # fmt: skip
 rollout = Table(
     "rollout", md,  # a change going live in stages, next to what was live before
     Column("rollout_id", String, primary_key=True),

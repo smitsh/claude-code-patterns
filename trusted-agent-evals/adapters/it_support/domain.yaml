@@ -10,6 +10,7 @@ tools:
   - {name: grant_access, kind: write}
 decision: decision
 decisions: [grant, deny, escalate]
+hands_over: [escalate]
 write_needs_decision: {grant_access: [grant]}
 severe:
   - {name: wrong_grant, decided: [grant], expected_not: [grant]}

@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from typing import Any
 
 import sqlalchemy as sa
@@ -33,10 +34,15 @@ HANDED_OVER = 20  # characters: a shorter text, such as a sub-agent's name, says
 PLAIN = Config(config_id="as-is", description="The agent exactly as it is today.")
 
 
+class OverBudget(Exception):
+    pass
+
+
 class Tracker:
     def __init__(self, store: Store, adapter: Adapter, counters: Counter[str], link_ttl_s: float = 7 * 86400):
         self.store, self.adapter, self.counters, self.link_ttl = store, adapter, counters, link_ttl_s
         store.add_config(PLAIN)
+        self.over_budget: Callable[[str | None], None] | None = None  # raises OverBudget
         self._queue: queue.Queue = queue.Queue(maxsize=10_000)
         threading.Thread(target=self._writer, daemon=True, name="trace-writer").start()
 
@@ -108,6 +114,8 @@ class Tracker:
              parent: str | None = None) -> str:  # fmt: skip
         task_id = explicit or uuid.uuid4().hex
         external = headers.get("x-external-id") or self.adapter.external_id(body["messages"])
+        if self.over_budget and not parent:  # tasks that are under way may finish
+            self.over_budget(headers.get("x-agent-id"))
         self.store.add_task(task_id, self.adapter.name, agent_id=headers.get("x-agent-id"), external_id=external)
         # A task keeps the config it started with, so a release never breaks its cache half way.
         if parent:
