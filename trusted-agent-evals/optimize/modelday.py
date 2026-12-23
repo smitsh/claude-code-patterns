@@ -22,6 +22,7 @@ from core.store import Refused, content_hash, dataset, evaluation, model_day, no
 from core.trace import conversation
 from gate.gate import decide, load_policy
 from optimize import whatif
+from optimize import worth as worth_it
 from optimize.suggest import combine
 from replay.evaluate import evaluate
 
@@ -65,7 +66,7 @@ def start(p: Platform, model: str, reason: str = "new", processes: int = 1) -> s
         )
 
     try:
-        note("done", **_judge(p, model, processes, note))
+        note("done", **_judge(p, model, processes, note, asked=reason == "asked"))
     except Refused as e:
         note("stopped", why=str(e))
     except Exception as e:
@@ -74,12 +75,14 @@ def start(p: Platform, model: str, reason: str = "new", processes: int = 1) -> s
     return day_id
 
 
-def _judge(p: Platform, model: str, processes: int, note) -> dict[str, Any]:
+def _judge(
+    p: Platform, model: str, processes: int, note, options: list[dict[str, Any]] | None = None, asked: bool = False
+) -> dict[str, Any]:
     live = _live_config(p)
     dev = whatif.default_dataset(p)
     test = _test_set(p)
     traces = whatif.sample(p, dev)
-    options = _options(p, live, model, traces)
+    options = options or _options(p, live, model, traces)
     now_cost = whatif.estimate(traces, live, p.catalog)["then"]["cost"]
     tried = []
     for o in options:
@@ -98,6 +101,10 @@ def _judge(p: Platform, model: str, processes: int, note) -> dict[str, Any]:
     limit = p.settings.model_day_budget
     if spend > limit:
         raise Refused(f"The replays would cost about ${spend:,.2f}, and the limit is ${limit:,.2f} (MODEL_DAY_BUDGET).")
+
+    if not asked:
+        best_case = (now_cost - min(t["estimate"] for _, t in worth)) * worth_it.monthly_cases(p)
+        out["payback_days"] = worth_it.check(p, spend, best_case, "The replays")
 
     screen, release = (load_policy(Path(x)) for x in (p.settings.screen_policy, p.settings.release_policy))
     note(stage=f"replaying {sizes[dev]} development tasks", **out)
@@ -146,11 +153,13 @@ def _test_set(p: Platform) -> str:
 def _options(p: Platform, live: Config, model: str, traces: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The new model in place of the main one, and in place of whatever does the simple steps."""
     steps = sorted({s["step_type"] for t in traces for s in t["steps"]})
-    small = sorted({x for group in live.routing.small_steps.values() for x in group}) if live.routing else []
+    groups = live.routing.small_steps.items() if live.routing else ()
+    own = {x for g, found in groups if g in live.routing.models for x in found}  # these keep the model trained for them
+    small = sorted({x for g, found in groups if g not in live.routing.models for x in found})
     base = live.model_copy(update={"config_id": "", "description": ""})
-    rest = [x for x in steps if x not in small]
+    rest = [x for x in steps if x not in small and x not in own]
     main = combine([base, Config(config_id="", model=model)], f"{live.config_id}+{model}")
-    found = [{"where": "every other step" if small else "every step", "steps": rest,
+    found = [{"where": "every other step" if small or own else "every step", "steps": rest,
               "config": main.model_copy(update={"description": f"{live.config_id}, with {model} as the main model."})}]  # fmt: skip
     if small:
         routing = live.routing.model_copy(update={"small_model": model})

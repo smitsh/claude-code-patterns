@@ -315,6 +315,29 @@ seen_model = Table(
     Column("at", TS, nullable=False),
     Column("first", Boolean, nullable=False, default=False),  # noted at the first look, so nothing had changed
 )  # fmt: skip
+overhead = Table(
+    "overhead", md,  # what the platform's own model calls cost
+    Column("id", Integer, primary_key=True),
+    Column("domain", String, nullable=False, index=True),
+    Column("at", TS, nullable=False),
+    Column("what", String, nullable=False),
+    Column("usd", Float, nullable=False),
+)  # fmt: skip
+specialist = Table(
+    "specialist", md,  # own models for narrow steps, trained at a neocloud
+    Column("id", String, primary_key=True),
+    Column("domain", String, nullable=False, index=True),
+    Column("name", String, nullable=False, unique=True),
+    Column("steps", JSON, nullable=False),
+    Column("cloud", String, nullable=False),
+    Column("base", String, nullable=False),
+    Column("status", String, nullable=False),  # exported | training | testing | done | stopped
+    Column("by", String, nullable=False),  # who agreed to train on these examples
+    Column("at", TS, nullable=False),
+    Column("touched", TS, nullable=False),
+    Column("worker", String),
+    Column("record", JSON, nullable=False),
+)  # fmt: skip
 model_day = Table(
     "model_day", md,
     Column("day_id", String, primary_key=True),

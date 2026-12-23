@@ -57,6 +57,7 @@ class RoutingRules(Strict):
     small_model: str
     # Groups of step types. A group stays on one model for the whole task, so it keeps its cache.
     small_steps: dict[str, list[str]]
+    models: dict[str, str] = {}  # a group that has a model of its own
     validators: dict[str, Validator] = {}
 
 
@@ -105,6 +106,11 @@ class Prices(Strict):
         fresh = input_tokens - cached_tokens
         return (fresh * self.uncached + cached_tokens * self.cached + output_tokens * self.output) / 1e6
 
+    def of(self, usage: dict[str, Any] | None) -> float:
+        u = usage or {}
+        cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+        return self.cost(u.get("prompt_tokens") or 0, cached, u.get("completion_tokens") or 0)
+
 
 class Limits(Strict):
     """What the provider allows this account. Unset: no known limit; a 429 still slows calls down."""
@@ -115,6 +121,7 @@ class Limits(Strict):
 
 class Model(Strict):
     base_url: str  # OpenAI-compatible, or sim:<adapter>; ${VARS} are read from the environment
+    api: Literal["chat", "messages"] = "chat"  # messages: Anthropic's own API, needed for its prompt cache
     api_key_env: str | None = None
     provider: str  # who runs it; a backup has to be someone else
     approved_for_customer_data: bool = False
@@ -125,6 +132,8 @@ class Model(Strict):
     allow_unproven_backups: bool = False  # true: accept a backup that has not passed the gate
     prices: Prices
     size: Literal["large", "small"] = "large"
+    served_as: str | None = None  # its name at the provider, if that differs
+    outputs_may_train: bool = False  # true once legal has confirmed that its terms allow training on its answers
 
     @property
     def url(self) -> str:
@@ -168,7 +177,8 @@ def step_matches(pattern: str, step_type: str) -> bool:
 def load_config(path: Path, catalog: Catalog | None = None) -> Config:
     cfg = Config.model_validate(yaml.safe_load(Path(path).read_text()))
     if catalog:
-        for name in (cfg.model, cfg.routing and cfg.routing.small_model):
+        own = [cfg.routing.small_model, *cfg.routing.models.values()] if cfg.routing else []
+        for name in (cfg.model, *own):
             if name:
                 catalog.approved(name)
     return cfg

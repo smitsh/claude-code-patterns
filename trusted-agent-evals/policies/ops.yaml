@@ -5,4 +5,5 @@ min_tasks: 30        # on each side of a comparison
 confidence: 0.995    # looks are frequent, so be strict
 min_cost_rise: 0.15  # smaller rises are not worth anyone's time
 retire_notice_days: 60
+max_payback_days: 90  # tests and trainings that would take longer to earn back their cost do not start by themselves
 budgets: {}          # agent id, or "*" for all of them: {usd_per_day: 50, hard: false}; hard also refuses new tasks

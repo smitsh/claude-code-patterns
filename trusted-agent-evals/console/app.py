@@ -8,10 +8,11 @@ import secrets
 import time
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlencode
 
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -19,6 +20,7 @@ from connectors import sync as connectors
 from connectors.catalog import SPECS
 from connectors.sync import Connection
 from console import business, data, evidence
+from console.sso import SESSION_S as SSO_SESSION_S
 from core.platform import Platform
 from core.store import Refused, audit, now, registry
 from gate import rollout
@@ -26,7 +28,7 @@ from gate.gate import rollback
 from gateway.guard import decide_hold
 from graders import rubric, rulebook
 from graders.rubric import Criterion
-from optimize import edges, modelday, ops
+from optimize import edges, modelday, ops, specialist, worth
 from optimize.whatif import Change
 
 ROLES = {
@@ -90,6 +92,22 @@ class Settled(BaseModel):
     note: str | None = None
 
 
+class Steps(BaseModel):
+    steps: list[str]
+
+
+class Training(Steps):
+    name: str
+    cloud: str
+    base: str
+    agreed: bool = False
+    anyway: bool = False
+
+
+class Served(BaseModel):
+    served_as: str
+
+
 class PolicyText(BaseModel):
     model: str
     text: str
@@ -110,7 +128,9 @@ class User(BaseModel):
     role: Literal["executive", "reviewer", "approver", "admin"]
 
 
-def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True, demo: Any = None) -> FastAPI:
+def create_console(
+    p: Platform, users: list[dict[str, str]], secure: bool = True, demo: Any = None, sso: Any = None
+) -> FastAPI:
     app = FastAPI(title="Agent console", docs_url=None, redoc_url=None, openapi_url=None)
     key = p.store.cipher.mac("console-session").encode()
     by_name = {u["name"]: u for u in users}
@@ -127,6 +147,8 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
             if not hmac.compare_digest(mark, sign(body)):
                 raise ValueError
             claims = json.loads(base64.urlsafe_b64decode(body))
+            if claims.get("sso") and sso and claims["until"] >= time.time():
+                return User(name=claims["name"], role=claims["role"])
             entry = by_name[claims["name"]]  # a person who was removed is out at once
             if claims["until"] < time.time() or claims["print"] != entry["token_sha256"][:16]:
                 raise ValueError
@@ -182,6 +204,60 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
                             samesite="strict")  # fmt: skip
         log(User(name=found["name"], role=found["role"]), "signed in")
         return {"name": found["name"], "role": found["role"]}
+
+    @app.get("/api/signin")
+    def ways_in():
+        return {"sso": sso is not None}
+
+    def remember(response: Response, name: str, value: dict[str, Any], seconds: int, same_site: str) -> None:
+        payload = base64.urlsafe_b64encode(json.dumps(value).encode()).decode()
+        response.set_cookie(name, f"{payload}.{sign(name + payload)}", max_age=seconds, httponly=True, secure=secure,
+                            samesite=same_site)  # fmt: skip
+
+    @app.get("/api/sso/start")
+    def sso_start():
+        if sso is None:
+            raise HTTPException(404)
+        url, kept = sso.begin()
+        r = RedirectResponse(url, 302)
+        # Lax, because the browser comes back from the provider's site.
+        remember(r, "sso", kept | {"until": time.time() + 600}, 600, "lax")
+        return r
+
+    @app.get("/api/sso/callback")
+    def sso_back(request: Request, code: str = "", state: str = "", error: str = ""):
+        if sso is None:
+            raise HTTPException(404)
+        try:
+            body, mark = request.cookies["sso"].rsplit(".", 1)
+            kept = json.loads(base64.urlsafe_b64decode(body)) if hmac.compare_digest(mark, sign("sso" + body)) else {}
+        except (KeyError, ValueError):
+            kept = {}
+        if kept.get("until", 0) < time.time():
+            kept = {}
+        try:
+            if error:
+                raise Refused("the identity provider refused the sign-in")
+            who = sso.finish(code, state, kept)
+        except Refused as e:
+            r = RedirectResponse("/?" + urlencode({"problem": str(e)}), 302)
+            r.delete_cookie("sso")
+            return r
+        r = RedirectResponse("/", 302)
+        r.delete_cookie("sso")
+        payload = base64.urlsafe_b64encode(
+            json.dumps(who | {"sso": True, "until": time.time() + SSO_SESSION_S}).encode()
+        ).decode()
+        r.set_cookie(
+            "session",
+            f"{payload}.{sign(payload)}",
+            max_age=SSO_SESSION_S,
+            httponly=True,
+            secure=secure,
+            samesite="strict",
+        )
+        log(User(**who), "signed in", "single sign-on")
+        return r
 
     @app.post("/api/logout")
     def logout(response: Response):
@@ -317,6 +393,42 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
         log(user, "downloaded evidence pack", f"{days} days")
         return Response(pack, media_type="application/zip",
                         headers={"content-disposition": f'attachment; filename="evidence-{p.adapter.name}.zip"'})  # fmt: skip
+
+    # -- own models for narrow steps ------------------------------------------------------
+
+    @app.get("/api/specialists")
+    def specialists(user: Annotated[User, may("overview")]):
+        found = specialist.steps(p)
+        return {"steps": found, "models": specialist.listing(p), "cases_per_month": worth.monthly_cases(p),
+                "clouds": {k: {"approved": c.approved_for_customer_data, "api": c.api, "bases": list(c.base_models)}
+                           for k, c in specialist.clouds(p).items()}}  # fmt: skip
+
+    @app.post("/api/specialists/offers")
+    def offers(body: Steps, user: Annotated[User, may("overview")]):
+        return specialist.offers(p, body.steps)
+
+    @app.post("/api/specialists/examples")
+    def training_file(body: Steps, user: Annotated[User, may("release")]):
+        rows, used = specialist.examples(p, body.steps)
+        log(user, "downloaded training examples", f"{len(rows)} from {len(used)} tasks")
+        return Response(specialist.as_files(p, rows)[0], media_type="application/jsonl",
+                        headers={"content-disposition": 'attachment; filename="training.jsonl"'})  # fmt: skip
+
+    @app.post("/api/specialists")
+    def train(body: Training, user: Annotated[User, may("release")]):
+        id_ = specialist.create(p, body.name, body.steps, body.cloud, body.base, user.name, body.agreed, body.anyway)
+        log(user, "sent examples for training", f"{body.name} at {body.cloud}")
+        return {"id": id_}
+
+    @app.post("/api/specialists/{id_}/register")
+    def register(id_: str, body: Served, user: Annotated[User, may("release")]):
+        specialist.register(p, id_, body.served_as)
+        log(user, "registered own model", id_)
+        return {}
+
+    @app.get("/api/worth")
+    def net_benefit(user: Annotated[User, may("overview")]):
+        return worth.ledger(p)
 
     # -- connectors ----------------------------------------------------------------------
 

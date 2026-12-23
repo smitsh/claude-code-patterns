@@ -10,7 +10,8 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from core.config import Catalog, Config, step_matches
+from core.config import Catalog, Config
+from core.routing import pick_model
 from core.store import Store, decision
 
 
@@ -75,5 +76,4 @@ def _uses(cfg: Config, step_type: str, model: str) -> bool:
     if cfg.model == model:
         return True
     r = cfg.routing
-    return bool(r and r.small_model == model
-                and any(step_matches(p, step_type) for ps in r.small_steps.values() for p in ps))  # fmt: skip
+    return bool(r) and pick_model(step_type, r, [], "") == model

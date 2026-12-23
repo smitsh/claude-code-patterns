@@ -20,6 +20,7 @@ from core.config import Catalog, Compaction, Config, Strict
 from core.context import tool_names
 from core.engine import Engine, RunState
 from core.platform import Platform
+from core.routing import pick_model
 from core.store import Refused, config, dataset, evaluation, report
 from core.trace import as_agent_sent, loads, unpack
 from core.transport import Transport
@@ -176,8 +177,7 @@ def _price(traces: list[dict[str, Any]], cfg: Config, catalog: Catalog) -> dict[
         state, mine = RunState(cfg), {}
         for s, body in _calls(trace):
             wanted = cfg.model or body["model"]
-            small = cfg.routing and any(s["step_type"] in g for g in cfg.routing.small_steps.values())
-            model = cfg.routing.small_model if small else wanted
+            model = pick_model(s["step_type"], cfg.routing, [], wanted)
             sent = engine.rewrite(state, body, s["step_type"], model, {}) if cfg.changes_requests else body
             text = "".join(u[1] for u in _units(sent))
             # Tokens per character, from what the provider counted for the call as it was really sent.

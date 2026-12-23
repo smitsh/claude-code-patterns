@@ -7,3 +7,4 @@ __pycache__/
 var/
 demo-data/
 users.yaml
+customers/

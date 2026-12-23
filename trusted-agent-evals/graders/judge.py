@@ -8,7 +8,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from core.config import Catalog
-from core.store import Refused, Store, content_hash, judge, now, task
+from core.store import Refused, Store, content_hash, judge, now, overhead, task
 from core.transport import Transport
 from graders.base import Case, Score
 
@@ -27,11 +27,11 @@ class JudgeGrader:
     name, decides = "judge", True
 
     def __init__(self, store: Store, catalog: Catalog, transport: Transport, model: str, rubric: str,
-                 not_for_calibration: list[str] | None = None):  # fmt: skip
+                 not_for_calibration: list[str] | None = None, domain: str = ""):  # fmt: skip
         """`not_for_calibration`: the past tasks that a drafted rubric was written from."""
         self.read_tasks = None if not_for_calibration is None else set(not_for_calibration)
         self.store, self.transport, self.model_name, self.rubric = store, transport, model, rubric
-        self.model = catalog.approved(model)
+        self.model, self.domain = catalog.approved(model), domain
         self.version = content_hash([PROMPT, model, rubric])[:12]  # any change means a new calibration
 
     def ask(self, task: Any, evidence: Any, answer: Any) -> Score:
@@ -47,6 +47,11 @@ class JudgeGrader:
         status, reply = self.transport.complete(self.model, body, now().timestamp())
         if status != 200:
             raise RuntimeError(f"the judge model answered {status}")
+        self.store.write(
+            overhead.insert().values(
+                domain=self.domain, at=now(), what="judge", usd=self.model.prices.of(reply.get("usage"))
+            )
+        )
         verdict = json.loads(reply["choices"][0]["message"]["content"])
         passed, severe = verdict["pass"] is True, verdict.get("severe") is True
         return Score(passed and not severe, "judged_severe" if severe else None, str(verdict.get("reason", "")))

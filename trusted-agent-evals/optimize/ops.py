@@ -23,7 +23,22 @@ from pydantic import Field
 from connectors.send import send
 from core.config import Strict
 from core.platform import Platform
-from core.store import Refused, Store, alert, hold, incident, model_day, now, rollout, rulebook, run, step, task
+from core.store import (
+    Refused,
+    Store,
+    alert,
+    decision,
+    hold,
+    incident,
+    model_day,
+    now,
+    rollout,
+    rulebook,
+    run,
+    specialist,
+    step,
+    task,
+)
 from core.trace import conversation, tool_calls
 from gate import stats
 
@@ -43,6 +58,7 @@ class OpsPolicy(Strict):
     confidence: float = 0.995
     min_cost_rise: float = 0.15
     retire_notice_days: int = 60
+    max_payback_days: int = 90
     budgets: dict[str, Budget] = {}
 
 
@@ -382,6 +398,28 @@ def today(p: Platform) -> list[dict[str, Any]]:
                 rollout.c.decision_id == d["record"]["evidence"])) is None:  # fmt: skip
             add("info", f"{d['model']} passed on your past work", "It could take over part of the agent's steps.", "Read the verdict.",
                 "modelday")  # fmt: skip
+    for d in p.store.rows(
+        sa.select(specialist).where(
+            specialist.c.domain == p.adapter.name, specialist.c.status.in_(("done", "exported"))
+        )
+    ):
+        if d["status"] == "exported":
+            add(
+                "info",
+                f"{d['name']} waits to be trained",
+                "Its examples are ready.",
+                "Train it, then register it.",
+                "own",
+            )
+        elif d["record"].get("verdict") == "switch" and _undecided(p, d["record"]["evidence"]):
+            add("info", f"{d['name']} is ready to take over {', '.join(d['steps'])}", "It passed on work it never saw.",
+                "Read the verdict.", "own")  # fmt: skip
+    from optimize import autofix
+
+    fix = autofix.last(p)
+    if fix and fix.get("result") == "ship" and _undecided(p, fix["decision"]):
+        add("info", "A tested fix waits for approval", f"{fix['because']} The best fix makes tasks {fix['cut']:.0%} cheaper on past work.",
+            "Read the results and approve.", "releases")  # fmt: skip
     drafts = p.store.rows(
         sa.select(rulebook.c.book_id).where(rulebook.c.domain == p.adapter.name, rulebook.c.status == "draft")
     )
@@ -389,6 +427,12 @@ def today(p: Platform) -> list[dict[str, Any]]:
         add("info", "A rulebook draft waits for approval", "Its rules do nothing until then.",
             "Check the rules and approve.", "rulebook")  # fmt: skip
     return sorted(out, key=lambda x: ("urgent", "soon", "info").index(x["level"]))
+
+
+def _undecided(p: Platform, decision_id: str) -> bool:
+    d = p.store.one(sa.select(decision.c.approved_by).where(decision.c.decision_id == decision_id))
+    begun = p.store.one(sa.select(rollout.c.rollout_id).where(rollout.c.decision_id == decision_id))
+    return d is not None and not d["approved_by"] and begun is None
 
 
 def _utc(t):

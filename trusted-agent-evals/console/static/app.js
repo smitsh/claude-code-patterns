@@ -18,7 +18,7 @@ const s = (tag, props, ...kids) => make(document.createElementNS(SVG, tag), prop
 
 const none = "–";
 const money = (v) => (v === null || v === undefined ? none
-  : (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-US", Math.abs(v) >= 1
+  : v === 0 ? "$0" : (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-US", Math.abs(v) >= 1
     ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { minimumFractionDigits: 4, maximumFractionDigits: 4 }));
 const share = (v, d = 1) => (v === null || v === undefined ? none : (v * 100).toFixed(d) + "%");
 const count = (v) => Math.round(v || 0).toLocaleString("en-US");
@@ -161,8 +161,9 @@ const screens = {
   } },
 
   business: { name: "Business results", needs: "overview", async draw() {
-    const r = await api("business"), can = allowed("business", "release"), i = { ...r.inputs };
-    const names = { hourly_cost: "Cost of an hour of staff time ($)", minutes_per_case: "Minutes for a person to do one case", minutes_per_review: "Minutes to review a held action", minutes_per_rework: "Minutes to put a wrong answer right", cost_per_severe_error: "Cost of one severe error ($)" };
+    const [r, w] = await Promise.all([api("business"), api("worth")]), can = allowed("business", "release"), i = { ...r.inputs };
+    const spent = { replays: "Replays to find and prove changes", judge: "The judge's own calls", drafting: "Drafting rubrics and rulebooks", training: "Training own models", running: "Running this platform", fee: "What this platform costs" };
+    const names = { hourly_cost: "Cost of an hour of staff time ($)", minutes_per_case: "Minutes for a person to do one case", minutes_per_review: "Minutes to review a held action", minutes_per_rework: "Minutes to put a wrong answer right", cost_per_severe_error: "Cost of one severe error ($)", cases_per_month: "Cases a month (0: go by the last week)", fee_per_month: "What this platform costs a month ($)", platform_per_month: "Servers and storage for it a month ($)" };
     const costs = { models: "Models", reviews: "Reviewing held actions", handed_over: "Cases passed on to a person", rework: "Putting wrong answers right", severe: "Severe errors" };
     return [heading("Business results", `What the last ${r.window_days} days cost and delivered, with people's time included.`),
       r.ready ? h("div", { class: "tiles" }, tile("Cost per case solved by the agent", r.per_resolved === null ? none : money(r.per_resolved), `Of which models: ${money(r.model_cost_per_case)} a case`),
@@ -171,6 +172,12 @@ const screens = {
       h("div", { class: "split" }, r.ready && card("Where the money goes", null, table([["", (x) => costs[x[0]]], ["Cost", (x) => money(x[1]), true]], Object.entries(r.costs))),
         card("Your figures", can ? null : "An approver can change these.", h("div", { class: "form" }, Object.entries(names).map(([k, t]) => h("label", {}, t, h("input", { type: "number", min: 0, step: "any", value: i[k], disabled: !can, oninput: (e) => { i[k] = Number(e.target.value) || 0; } }))),
           can && button("Save", async () => { await api("business", i); await render(); }, { class: "main" })))),
+      card("Does the platform pay for itself?", `Everything spent to find and prove savings in the last ${w.window_days} days is charged against them.`,
+        h("div", { class: "tiles" }, tile("Saved on models", money(w.saved), "Against the agent as it was"), tile("Spent to get there", money(Object.values(w.costs).reduce((a, b) => a + b, 0)), `${plural(w.replays, "replay")}, fees and running costs`),
+          tile(w.net >= 0 ? "Left over" : "Not earned back yet", money(w.net), "Saved less spent, last 30 days"),
+          tile("At your volume", money(w.monthly_net), `A month, after costs. ${count(w.cases_per_month)} cases, ${w.given_volume ? "as you stated" : "at last week's pace"}. ${w.payback_days === null ? "It does not pay for itself at this volume." : `One-off costs are earned back in ${plural(w.payback_days, "day")}.`}`)),
+        h("details", {}, h("summary", {}, "What was spent"), table([["", (x) => spent[x[0]]], ["Cost", (x) => money(x[1]), true]], Object.entries(w.costs)),
+          w.break_even_cases !== null && h("p", { class: "small muted" }, `It pays for itself from about ${plural(w.break_even_cases, "case")} a month, with one-off costs spread over a year.`))),
       h("p", { class: "small muted" }, `How this is worked out: ${count(r.verified)} of ${plural(r.cases, "finished case")} have a verified outcome, and the rest are assumed to go the same way. Cases passed on are charged as if a person did them from the start. ${r.unfinished ? `${plural(r.unfinished, "unfinished task")} not counted.` : ""}`)];
   } },
 
@@ -330,6 +337,37 @@ const screens = {
             const now = new Set(picked.small_steps); if (on) now.add(x.step_type); else now.delete(x.step_type); picked.small_steps = [...now]; picked.small_model = now.size ? small[0].model : null; }))))),
         card("Estimate", null, answer)),
       card("Tests", "Replayed on development tasks with the recorded tool answers. A change that holds up here still has to pass the release gate on tasks nobody has tuned against.", tests)];
+  } },
+
+  own: { name: "Own models", needs: "overview", async draw() {
+    const r = await api("specialists"), can = allowed("own", "release"), picked = new Set(), box = h("div", {});
+    const names = Object.entries(r.clouds).flatMap(([c, x]) => x.bases.map((b) => [c, b]));
+    const compare = async () => {
+      if (!picked.size) { box.replaceChildren(); return; }
+      const offers = await api("specialists/offers", { steps: [...picked] });
+      const name = h("input", { type: "text", "aria-label": "Name", placeholder: "Name, such as order-lookup" }), ok = h("input", { type: "checkbox" }), anyway = h("input", { type: "checkbox" });
+      const where = h("select", { "aria-label": "Neocloud" }, names.map(([c, b], n) => h("option", { value: n }, `${b} at ${c}`)));
+      const scale = (o) => (o.cases_per_month ? r.cases_per_month / o.cases_per_month : 1);
+      box.replaceChildren(h("h3", {}, "What these steps cost"), table([["At", (o) => h("div", {}, o.cloud, h("div", { class: "small muted" }, o.base))], ["Today, a month", (o) => money(o.now * scale(o)), true], ["There, per token", (o) => (o.per_token === null ? none : money(o.per_token * scale(o))), true],
+        ["There, dedicated GPU", (o) => (o.dedicated === null ? none : money(o.dedicated)), true], ["A GPU is cheaper from", (o) => (o.break_even_calls_per_day === null ? none : `${count(o.break_even_calls_per_day)} calls a day`), true]], offers, "No neocloud is set up. List one in NEOCLOUDS."),
+        h("p", { class: "small muted" }, `At ${count(r.cases_per_month)} cases a month. Token prices only; the replays measure the real difference.`),
+        can && names.length > 0 && h("div", { class: "form" }, h("label", {}, "Name", name), h("label", {}, "Train", where),
+          h("label", { class: "check" }, ok, " My company agrees to train on these verified examples there, and the terms of the model that wrote them allow it."), h("label", { class: "check" }, anyway, " Go ahead even if it won't pay for itself soon."),
+          h("div", { class: "row" }, button("Export the examples and train", async () => { const [cloud, base] = names[where.value]; await api("specialists", { name: name.value.trim(), steps: [...picked], cloud, base, agreed: ok.checked, anyway: anyway.checked }); await render(); }, { class: "main" }))));
+    };
+    const one = (d) => { const t = d.test || d.dev, served = h("input", { type: "text", "aria-label": "Its name at the cloud", placeholder: "Its name at the cloud" });
+      const titles = { training: `${d.name} is being trained`, exported: `${d.name} waits for you to train it`, testing: `Testing ${d.name} on your past work`, stopped: `${d.name} was stopped` };
+      return card(titles[d.status] || (d.verdict === "switch" ? `${d.name} is ready to take over` : d.dev || d.test ? `${d.name} did not hold up` : `${d.name} is not worth switching to`), `${d.base} at ${d.cloud}, for ${d.steps.join(", ")}. Trained on ${plural(d.examples, "example")} from ${plural(d.tasks, "verified task")}, agreed by ${d.by}.`,
+        d.status === "testing" && h("p", {}, mark("wait", d.stage || "Waiting for a worker")), d.why && h("p", {}, d.why),
+        t && t.cut !== null && h("div", { class: "tiles" }, tile("Cost per successful task", `${money(t.cost_before)} → ${money(t.cost)}`, `${share(Math.abs(t.cut))} ${t.cut >= 0 ? "lower" : "higher"} than what is live, on ${plural(t.tasks, "past task")} it never saw`), tile("Success", `${share(t.success_before)} → ${share(t.success)}`, `${plural(t.worse, "case")} worse, ${count(t.better)} better`),
+          tile("Severe errors", `${share(t.severe_before, 2)} → ${share(t.severe, 2)}`, "Share of runs"), d.monthly_saving !== null && tile("Saving per month (estimate)", money(d.monthly_saving), `Training cost ${money(d.training_cost)}`)),
+        t && t.failed.length > 0 && h("ul", {}, t.failed.map((f) => h("li", {}, f))), d.still_uploaded > 0 && d.status !== "training" && h("p", {}, mark("bad", "The examples could not be deleted at the cloud. Remove them there.")),
+        d.approved_by && h("p", {}, mark("good", `Approved by ${d.approved_by}`)),
+        can && d.status === "exported" && h("div", { class: "row" }, served, button("It is trained", async () => { await api(`specialists/${d.id}/register`, { served_as: served.value.trim() }); await render(); })),
+        can && d.verdict === "switch" && !d.approved_by && button("Start the switch", async () => { if (await agree(`Use ${d.name} for ${d.steps.join(", ")}? It begins with a small share of new tasks and grows only while it holds up. The model that does these steps today stays as its backup. Your name is recorded.`, "Start")) { await api(`releases/${d.evidence}/approve`, {}); await render(); } }, { class: "main" })); };
+    return [heading("Own models", "Narrow steps that are always answered the same few ways don't need a large model. Train a small one on your verified work, prove it on tasks it never saw, and move over gradually."),
+      r.models.map(one), card("Steps worth a model of their own", "The best ones cost a lot in total, are answered alike, and have plenty of verified examples.", table([["", (x) => can && h("input", { type: "checkbox", "aria-label": x.step, onchange: async (e) => { (e.target.checked ? picked.add(x.step) : picked.delete(x.step)); await compare(); } })], ["Step", (x) => h("div", {}, h("code", {}, x.step), h("div", { class: "small muted" }, x.model))],
+        ["Share of model cost", (x) => share(x.share), true], ["Cost per call", (x) => money(x.cost_per_call), true], ["Answered alike", (x) => (x.alike === null ? none : h("div", {}, share(x.alike, 0), h("div", { class: "small muted" }, x.usual))), true], ["Verified examples", (x) => count(x.examples), true]], r.steps, "No live tasks yet."), box)];
   } },
 
   modelday: { name: "New models", needs: "overview", live: true, async draw() {
@@ -552,6 +590,10 @@ async function traceView(id) {
 // -- frame ----------------------------------------------------------------------------------
 
 let me = null, timer = null, turn = 0;
+const menu = {
+  "": ["today", "overview", "business"], Improve: ["savings", "whatif", "own", "modelday", "models"], Release: ["releases", "reliability"],
+  Check: ["review", "hints", "rulebook", "rubrics", "edges", "traces"], "Set up": ["connectors", "evidence", "audit"],
+};
 const app = document.getElementById("app");
 const allowed = (screen, may) => Boolean(me && me.may.includes(may || screens[screen].needs));
 
@@ -564,6 +606,7 @@ function signIn(message) {
     try { await api("login", { token: input.value.trim() }); await start(); } catch (x) { error.textContent = x.message; }
   } }, h("label", { for: "token" }, "Access token"), input, error, h("button", { class: "main" }, "Sign in")))));
   input.focus();
+  api("signin").then((w) => w.sso && document.querySelector(".login .card h1").after(h("p", {}, h("a", { class: "button main", href: "/api/sso/start" }, "Sign in with your company account")), h("p", { class: "small muted" }, "Or use an access token.")), () => {});
 }
 
 async function render(quiet = false) {
@@ -598,10 +641,11 @@ async function render(quiet = false) {
 }
 
 async function start() {
-  try { me = await api("me"); } catch (e) { return signIn(e.status === 401 ? "" : e.message); }
+  try { me = await api("me"); } catch (e) { const said = new URLSearchParams(location.search).get("problem"); return signIn(e.status === 401 ? said || "" : e.message); }
+  if (location.search) history.replaceState(null, "", location.pathname + location.hash);
   app.replaceChildren(...(me.simulated ? [h("div", { class: "sim" }, "Simulated models and made-up tasks. No figure here predicts what a real agent would save.")] : []),
     h("div", { class: "frame" }, h("nav", { "aria-label": "Screens" }, h("strong", {}, "Agent console"),
-      Object.entries(screens).filter(([k]) => allowed(k)).map(([k, v]) => h("a", { href: "#" + k }, v.name)),
+      Object.entries(menu).map(([title, keys]) => { const mine = keys.filter((k) => allowed(k)); return mine.length > 0 && [title && h("h2", {}, title), mine.map((k) => h("a", { href: "#" + k }, screens[k].name))]; }),
       h("div", { class: "who small" }, h("span", {}, `${me.name} (${me.role})`), h("button", { type: "button", onclick: async () => { await api("logout", {}); signIn(); } }, "Sign out"))),
     h("main", { id: "main", tabindex: -1 }, h("p", { class: "muted" }, "Loading…"))));
   await render();

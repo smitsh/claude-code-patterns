@@ -21,7 +21,9 @@ def pick_model(step_type: str, rules: RoutingRules | None, escalated: list[str],
     if rules is None:
         return requested
     group = small_group(step_type, rules)
-    return rules.small_model if group and group not in escalated else requested
+    if group is None or group in escalated:
+        return requested
+    return rules.models.get(group, rules.small_model)
 
 
 def parse_json_object(text: Any) -> dict[str, Any] | None:

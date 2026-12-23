@@ -20,6 +20,7 @@ from core.config import Strict
 from core.platform import Platform
 from core.store import Refused, dataset, dataset_task, hold, now, outcome, rubric, run, task
 from core.trace import tool_calls
+from optimize.worth import charge_call
 from sdk.redact import TOKEN, Redactor
 
 EXAMPLES, MIN_EXAMPLES, MIN_SUPPORT = 40, 10, 2
@@ -136,6 +137,7 @@ def draft(p: Platform, model: str, by: str, limit: int = EXAMPLES) -> str:
     status, reply = p.transport.complete(target, body, now().timestamp())
     if status != 200:
         raise Refused(f"the drafting model answered {status}")
+    charge_call(p, model, reply, "rubric draft")
     try:
         text = reply["choices"][0]["message"]["content"].strip().removeprefix("```json").removesuffix("```")
         found = json.loads(text)

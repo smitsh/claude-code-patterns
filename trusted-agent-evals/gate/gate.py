@@ -225,7 +225,9 @@ def usage(steps: list[dict[str, Any]], runs: int) -> dict[str, Any]:
     }
 
 
-def freeze(store: Store, name: str, domain: str, kind: str, limit: int | None = None) -> dict[str, Any]:
+def freeze(
+    store: Store, name: str, domain: str, kind: str, limit: int | None = None, since: Any = None
+) -> dict[str, Any]:
     """Fix a test set. Development and test sets never share a task."""
     from core.store import dataset, dataset_task, outcome, task
 
@@ -238,6 +240,8 @@ def freeze(store: Store, name: str, domain: str, kind: str, limit: int | None = 
         .join(outcome, outcome.c.task_id == task.c.task_id)
         .where(task.c.domain == domain, task.c.has_input, task.c.task_id.not_in(taken.where(dataset.c.kind == other)))
     )
+    if since is not None:
+        q = q.where(task.c.captured_at >= since)
     ids = sorted((r["task_id"] for r in store.rows(q)), key=lambda t: store.cipher.mac("split:" + t))
     if limit:
         if len(ids) < limit:

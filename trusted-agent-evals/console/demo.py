@@ -123,6 +123,7 @@ def _relax(path: Path) -> None:
 
 
 def seed(settings: Settings, processes: int = 4, scale: float = 1.0, say=print) -> None:
+    from console import business
     from gate.cli import save_report
     from gate.gate import approve, decide, freeze, load_policy
     from gateway.tracker import PLAIN
@@ -191,6 +192,10 @@ def seed(settings: Settings, processes: int = 4, scale: float = 1.0, say=print) 
     p.store.write(incident.update().values(opened_at=begin, closed_at=begin + timedelta(minutes=29)))
     known = (n for n in range(first_batch, down + 25) if n % 5)  # some outcomes are always still to come
     add_outcomes(p.store, p.adapter, (scenario.outcome_row(scenario.make(n)) for n in known), "demo")
+    # Invented figures, so that the business screens have something to work with.
+    business.save(p, business.Inputs(hourly_cost=40, minutes_per_case=9, minutes_per_review=2, minutes_per_rework=15,
+                                     cost_per_severe_error=150, cases_per_month=50_000, fee_per_month=2_000,
+                                     platform_per_month=300), "simulated finance team")  # fmt: skip
 
 
 # -- while it runs -------------------------------------------------------------------------
@@ -223,6 +228,34 @@ class Traffic:
                 time.sleep(60)
 
         threading.Thread(target=loop, daemon=True, name="demo-watch").start()
+
+    def cloud(self, folder: Path) -> None:
+        """A simulated neocloud on a port of its own, reached over HTTP like a real one."""
+        import uvicorn
+
+        from adapters.neocloud_sim import create_cloud
+
+        key = os.environ.setdefault("DEMO_CLOUD_KEY", secrets.token_urlsafe(16))
+        app = create_cloud(folder / "neocloud", key, training_s=8)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+        threading.Thread(target=server.run, daemon=True, name="demo-cloud").start()
+        while not server.started:
+            time.sleep(0.05)
+        os.environ["DEMO_CLOUD_URL"] = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}/v1"
+
+    def own_models(self, settings: Settings) -> None:
+        from optimize import specialist
+
+        def loop():
+            p = Platform(settings)
+            while True:
+                try:
+                    specialist.advance(p, 4)
+                except Exception as e:
+                    print(f"own models: {type(e).__name__}")
+                time.sleep(3)
+
+        threading.Thread(target=loop, daemon=True, name="demo-own-models").start()
 
     def launch(self, settings: Settings) -> None:
         """A provider releases a model, and someone adds it to the catalog. The rest happens by itself."""
@@ -278,6 +311,10 @@ def make_settings(folder: Path, domain: str = "demo") -> tuple[Settings, dict[st
                              ("release", "policies/noisy-agent")):  # fmt: skip
             shutil.copy(ROOT / (source + ".yaml"), folder / (name + ".yaml"))
         shutil.copy(ROOT / "policies" / "ops.yaml", folder / "ops.yaml")
+        (folder / "neoclouds.yaml").write_text(yaml.safe_dump({"clouds": {"simulated-neocloud": {
+            "base_url": "${DEMO_CLOUD_URL}", "api_key_env": "DEMO_CLOUD_KEY", "approved_for_customer_data": True, "base_models": {
+                "open-model-8b": {"train_usd_per_million": 0.5, "usd_per_hour": 2.5,
+                                  "prices": {"input": 0.1, "cached": 0.1, "output": 0.1}}}}}}))  # fmt: skip
         # Stages of minutes, not days, so that there is something to watch.
         quick = {"stages": [0.2, 0.5], "min_verified": 6, "min_hours": 0, "margin": 0.6}
         (folder / "rollout.yaml").write_text(yaml.safe_dump(quick))
@@ -290,6 +327,7 @@ def make_settings(folder: Path, domain: str = "demo") -> tuple[Settings, dict[st
         gateway_token=s["gateway_token"], hold_wait_s=600, model_day_budget=1000,
         screen_policy=str(folder / "screen.yaml"), release_policy=str(folder / "release.yaml"),
         rollout_policy=str(folder / "rollout.yaml"), ops_policy=str(folder / "ops.yaml"),
+        neoclouds=str(folder / "neoclouds.yaml"),
     ), s["users"]  # fmt: skip
 
 
@@ -305,6 +343,8 @@ def build(settings: Settings, tokens: dict[str, str], url: str):
     app = create_console(p, users, secure=False, demo=traffic)
     app.mount("/", gateway)
     traffic.watch(p)
+    traffic.cloud(Path(settings.catalog).parent)
+    traffic.own_models(settings)
     # Actions left waiting by an earlier session have nobody waiting for the answer any more.
     p.store.write(hold.update().where(hold.c.status == "pending").values(status="expired"))
     p.store.write(incident.update().where(incident.c.closed_at.is_(None)).values(closed_at=now()))

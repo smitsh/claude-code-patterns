@@ -61,7 +61,7 @@ def cmd_run(p: Platform, a) -> None:
 
 def cmd_worker(p: Platform, a) -> None:
     from connectors import sync as connectors
-    from optimize import ops
+    from optimize import autofix, ops, specialist
     from optimize.modelday import check
     from replay.evaluate import work
 
@@ -73,6 +73,9 @@ def cmd_worker(p: Platform, a) -> None:
             looked = time.monotonic()
             connectors.sync_all(p)
             ops.watch(p)
+        specialist.advance(p, 1)
+        if not a.once:
+            autofix.look(p)
         p.refresh_judge()  # a rubric may have been approved in the console since
         work(p, a.run)
         if a.once:
@@ -123,6 +126,52 @@ def cmd_connect(p: Platform, a) -> None:
             if x["connection"]["use"] != "documents":
                 state = sync.sync(p, x["connection"]["name"])
                 print(f"{x['connection']['name']}: {state['error'] or state['counts']}")
+
+
+def cmd_customer(a) -> None:
+    from gate.customers import create
+
+    folder = create(a.name, Path(a.root), a.domain, a.gateway_port, a.console_port)
+    print(f"{folder} holds everything for {a.name}. Edit catalog.yaml, add people to users.yaml, then:")
+    print(f"docker compose -f {folder / 'compose.yaml'} up -d")
+
+
+def cmd_worth(p: Platform, a) -> None:
+    from optimize.worth import ledger
+
+    r = ledger(p)
+    print(f"saved on models in {r['window_days']} days: ${r['saved']:,.2f}")
+    for k, v in r["costs"].items():
+        print(f"  less {k}: ${v:,.2f}")
+    print(f"net: ${r['net']:,.2f}")
+    if r["payback_days"] is not None:
+        print(
+            f"at {r['cases_per_month']:,.0f} cases a month, what was spent once is earned back in {r['payback_days']:,.0f} days"
+        )
+
+
+def cmd_specialist(p: Platform, a) -> None:
+    from optimize import specialist
+
+    if a.sub == "steps":
+        for s in specialist.steps(p):
+            like = f"{s['alike']:.0%} {s['usual']}" if s["alike"] is not None else ""
+            print(
+                f"{s['step']:28} {s['calls_per_day']:8,.0f}/day  ${s['cost_per_month']:8,.2f}/month  {s['examples']:6} examples  {like}"
+            )
+    elif a.sub == "export":
+        rows, used = specialist.examples(p, a.step)
+        for name, data in zip(("training", "validation"), specialist.as_files(p, rows), strict=True):
+            Path(a.out, f"{name}.jsonl").write_bytes(data)
+        print(f"{len(rows)} examples from {len(used)} tasks with a verified good outcome")
+    elif a.sub == "train":
+        print(specialist.create(p, a.name, a.step, a.cloud, a.base, a.by, a.agreed, a.anyway))
+    elif a.sub == "register":
+        specialist.register(p, a.id, a.served_as)
+        print("registered; the worker tests it next")
+    else:
+        for x in specialist.listing(p):
+            print(f"{x['id']}  {x['name']:20} {x['status']:9} {x['verdict'] or ''}  {x['why'] or ''}")
 
 
 def cmd_today(p: Platform, a) -> None:
@@ -322,8 +371,11 @@ def cmd_serve(p: Platform, a) -> None:
         keeper.start(p, engine)
     else:
         from console.app import create_console, load_users
+        from console.sso import Sso
 
-        app = create_console(p, load_users(p.settings.console_users), secure=not a.insecure_cookie)
+        sso = Sso.load(p.settings.oidc_config)
+        users = load_users(p.settings.console_users) if p.settings.console_users or not sso else []
+        app = create_console(p, users, secure=not a.insecure_cookie, sso=sso)
     uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
 
 
@@ -361,6 +413,9 @@ def parser() -> argparse.ArgumentParser:
     add("serve", cmd_serve, "Run the gateway or the console", arg("what", choices=["gateway", "console"]),
         arg("--host", default="127.0.0.1"), arg("--port", type=int, default=8000),
         arg("--insecure-cookie", action="store_true", help="allow sign-in over plain HTTP, for a laptop only"))  # fmt: skip
+    add("customer", cmd_customer, "Write a separate deployment for one more customer", arg("name"), arg("--root", default="customers"),
+        arg("--domain", required=True), arg("--gateway-port", type=int, required=True),
+        arg("--console-port", type=int, required=True), standalone=True)  # fmt: skip
     add("user", cmd_user, "Make a console sign-in token", arg("name"), arg("role"), standalone=True)
     add("import", cmd_import, "Load exported traces (JSONL)", arg("traces"))
     add("outcomes", cmd_outcomes, "Load verified outcomes (JSONL)", arg("file"))
@@ -420,6 +475,13 @@ def parser() -> argparse.ArgumentParser:
             "show": [arg("id")], "approve": [arg("id"), arg("--by", required=True)]}),
         ("connect", cmd_connect, "Bring in outcomes, hints, traces and policies from other systems", {
             "types": [], "test": [arg("file", help="YAML")], "add": [arg("file"), arg("--by", required=True)], "sync": []}),
+        ("specialist", cmd_specialist, "Train a small model of your own for a narrow step", {
+            "steps": [], "list": [], "export": [arg("--step", nargs="+", required=True), arg("--out", default=".")],
+            "train": [arg("name"), arg("--step", nargs="+", required=True), arg("--cloud", required=True),
+                      arg("--base", required=True), arg("--by", required=True),
+                      arg("--agreed", action="store_true", help="your company agrees to train on these examples there"),
+                      arg("--anyway", action="store_true", help="even if it will not pay for itself soon")],
+            "register": [arg("id"), arg("served_as", help="the model's name at the cloud")]}),
         ("edges", cmd_edges, "Invent difficult cases from the rulebook's limits", {
             "invent": [arg("--by", required=True)], "list": [], "test": [arg("--config"), jobs]}),
     ):  # fmt: skip
@@ -430,6 +492,7 @@ def parser() -> argparse.ArgumentParser:
                 one.add_argument(*flags, **kw)
             one.set_defaults(fn=fn, standalone=False)
     add("today", cmd_today, "Everything that needs a person")
+    add("worth", cmd_worth, "What was saved, less everything spent to get there")
     add(
         "evidence",
         cmd_evidence,

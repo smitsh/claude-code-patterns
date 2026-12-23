@@ -5,16 +5,19 @@ models:
     base_url: sim:lending
     provider: provider-a
     approved_for_customer_data: true
+    outputs_may_train: true  # simulated, so nobody's terms apply
     backups: [large-model-b]
     prices: {input: 3.00, cached: 0.30, output: 15.00}
   large-model-b:
     base_url: sim:lending
     provider: provider-b
     approved_for_customer_data: true
+    outputs_may_train: true  # simulated, so nobody's terms apply
     prices: {input: 3.50, cached: 0.35, output: 16.00}
   small-model:
     base_url: sim:lending
     provider: provider-c
     size: small
     approved_for_customer_data: true
+    outputs_may_train: true  # simulated, so nobody's terms apply
     prices: {input: 0.40, cached: 0.10, output: 1.60}

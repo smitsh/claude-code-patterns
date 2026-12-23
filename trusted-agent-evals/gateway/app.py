@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 import time
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
@@ -17,6 +18,7 @@ from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from connectors.sync import add_signal, when
+from core import dialects
 from core.config import UnknownModel
 from core.engine import Engine, RunState, no_room, tokens_of
 from core.failover import NoCapacity, should_move
@@ -29,6 +31,12 @@ from replay.capture import add_outcomes
 
 log = logging.getLogger("gateway")
 THREADS = 400
+
+
+def _events(lines: Iterator[str], headers: dict[str, str]) -> StreamingResponse:
+    r = StreamingResponse(lines, media_type="text/event-stream", headers=headers)
+    r.lines = lines  # as they are, for an endpoint that translates them
+    return r
 
 
 def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> FastAPI:
@@ -82,6 +90,61 @@ def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> 
     @app.post("/v1/chat/completions")
     def chat(request: Request, body: Annotated[dict[str, Any], Body()], authorization: Annotated[str, Header()] = ""):
         check(authorization)
+        return serve(request, body)
+
+    # The same path for agents that speak another format: translated on the way in and out, and nowhere else.
+
+    @app.post("/v1/messages")
+    def messages(request: Request, body: Annotated[dict[str, Any], Body()], authorization: Annotated[str, Header()] = "",
+                 x_api_key: Annotated[str, Header()] = ""):  # fmt: skip
+        return _translated(request, body, x_api_key or authorization, dialects.from_messages, dialects.messages_error,
+                           lambda a: dialects.to_messages(a, body["model"]),
+                           lambda lines: dialects.messages_events(lines, body["model"]))  # fmt: skip
+
+    @app.post("/v1/messages/count_tokens")
+    def count(body: Annotated[dict[str, Any], Body()], authorization: Annotated[str, Header()] = "",
+              x_api_key: Annotated[str, Header()] = ""):  # fmt: skip
+        """An estimate, for agents that decide with it when to shorten their history."""
+        check(x_api_key or authorization)
+        try:
+            return {"input_tokens": tokens_of(dialects.from_messages(body)[0])}
+        except (dialects.Unsupported, KeyError, TypeError) as e:
+            return JSONResponse(dialects.messages_error(400, str(e)), 400)
+
+    @app.post("/v1/responses")
+    def responses(
+        request: Request, body: Annotated[dict[str, Any], Body()], authorization: Annotated[str, Header()] = ""
+    ):
+        return _translated(request, body, authorization, dialects.from_responses, dialects.responses_error,
+                           lambda a: dialects.to_responses(a, body), lambda lines: dialects.responses_events(lines, body))  # fmt: skip
+
+    def _translated(request, body, key, read, error, whole, events):
+        try:
+            check(key)
+            sent, ignored = read(body)
+        except HTTPException as e:
+            return JSONResponse(error(e.status_code, str(e.detail)), e.status_code)
+        except dialects.Unsupported as e:
+            return JSONResponse(error(400, str(e)), 400)
+        except (KeyError, TypeError, AttributeError) as e:
+            return JSONResponse(error(400, f"the request is not in the expected form ({type(e).__name__}: {e})"), 400)
+        try:
+            r = serve(request, sent)
+        except HTTPException as e:
+            return JSONResponse(error(e.status_code, str(e.detail)), e.status_code)
+        headers = {k: v for k, v in r.headers.items() if k.startswith("x-gateway") or k == "retry-after"}
+        if ignored:
+            headers["x-gateway-ignored"] = ", ".join(ignored)
+        if isinstance(r, StreamingResponse):
+            return StreamingResponse(events(r.lines), media_type="text/event-stream", headers=headers)
+        answer = json.loads(r.body)
+        if r.status_code != 200:
+            why = answer.get("error") if isinstance(answer, dict) else None
+            text = why.get("message") if isinstance(why, dict) else str(why or "the model provider failed")
+            return JSONResponse(error(r.status_code, text), r.status_code, headers=headers)
+        return JSONResponse(whole(answer), headers=headers)
+
+    def serve(request: Request, body: dict[str, Any]) -> JSONResponse | StreamingResponse:
         try:
             engine.catalog.approved(body.get("model"))
         except UnknownModel as e:
@@ -105,8 +168,7 @@ def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> 
         headers = {"x-gateway-mode": state.mode}
 
         if body.get("stream") and state.mode != "optimize" and not guarded:
-            return StreamingResponse(_relay(run_id, state, body, step_type), media_type="text/event-stream",
-                                     headers=headers)  # fmt: skip
+            return _events(_relay(run_id, state, body, step_type), headers)
         # A changed request may need a retry, and a guarded one a verdict, before the agent may see anything.
         # Those are answered in full first and then streamed.
         whole = {k: v for k, v in body.items() if k not in ("stream", "stream_options")}
@@ -115,7 +177,7 @@ def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> 
         if body.get("stream") and status == 200:
             usage = (body.get("stream_options") or {}).get("include_usage", False)
             lines = (line + "\n\n" for line in to_events(answer, usage))
-            return StreamingResponse(lines, media_type="text/event-stream", headers=headers)
+            return _events(lines, headers)
         wait = (answer.get("error") or {}).get("retry_after") if status == 503 and isinstance(answer, dict) else None
         return JSONResponse(answer, status, headers=headers | ({"retry-after": str(wait)} if wait else {}))
 

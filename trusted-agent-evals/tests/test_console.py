@@ -35,9 +35,13 @@ def sign_in(world, users):
 def test_nothing_without_signing_in(world, sign_in):
     c = TestClient(sign_in.app, headers={"x-console": "1"})
     paths = [r.path for r in sign_in.app.routes if getattr(r, "path", "").startswith("/api/") and "GET" in r.methods]
-    assert len(paths) >= 9
-    for path in paths:
+    # The page itself must know how to sign in, and the identity provider sends people back before they have a session.
+    public = {"/api/signin", "/api/sso/start", "/api/sso/callback"}
+    assert len(paths) >= 9 and public <= set(paths)
+    for path in set(paths) - public:
         assert c.get(path.replace("{run_id}", "x")).status_code == 401, path
+    assert c.get("/api/signin").json() == {"sso": False}
+    assert c.get("/api/sso/start").status_code == c.get("/api/sso/callback").status_code == 404
     assert c.post("/api/login", json={"token": "wrong"}).status_code == 401
     c.cookies.set("session", "eyJuYW1lIjogIlRoZSBhZG1pbiJ9.0000")
     assert c.get("/api/me").status_code == 401

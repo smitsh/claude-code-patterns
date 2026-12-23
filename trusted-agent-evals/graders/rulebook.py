@@ -25,6 +25,7 @@ from core.trace import tool_calls
 from gateway.guard import holds
 from graders.base import Case, Score
 from graders.rubric import _personal, _reserved
+from optimize.worth import charge_call
 
 SAMPLE, MAX_POLICY = 300, 40_000
 
@@ -177,6 +178,7 @@ def draft(p: Platform, model: str, policy: str, owner: str, by: str) -> str:
     status, reply = p.transport.complete(target, body, now().timestamp())
     if status != 200:
         raise Refused(f"the drafting model answered {status}")
+    charge_call(p, model, reply, "rulebook draft")
     try:
         text = reply["choices"][0]["message"]["content"].strip().removeprefix("```json").removesuffix("```")
         found = json.loads(text)

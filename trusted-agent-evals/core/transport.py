@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import logging
 import os
 import threading
@@ -11,8 +12,15 @@ from typing import Any
 import httpx
 
 from core.config import Model
+from core.dialects import Unsupported, ask_messages, heard_events, heard_messages
 
 log = logging.getLogger("transport")
+
+
+def _ask(model: Model, body: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    if model.served_as:
+        body = {**body, "model": model.served_as}
+    return ("messages", ask_messages(body)) if model.api == "messages" else ("chat/completions", body)
 
 
 class Transport:
@@ -33,6 +41,8 @@ class Transport:
 
     def _headers(self, model: Model) -> dict[str, str]:
         key = os.environ.get(model.api_key_env or "", "")
+        if model.api == "messages":
+            return {"anthropic-version": "2023-06-01"} | ({"x-api-key": key} if key else {})
         return {"authorization": f"Bearer {key}"} if key else {}  # "Bearer " alone is an illegal header
 
     def sim(self, url: str) -> Any:
@@ -49,10 +59,13 @@ class Transport:
                 return 503, {"error": {"message": "simulated outage", "type": "upstream_error"}}
             return 200, self.sim(url).complete(body, now)
         try:
-            r = self.http.post(f"{url}/chat/completions", json=body, headers=self._headers(model),
-                               timeout=model.timeout_s)  # fmt: skip
+            path, sent = _ask(model, body)
+            r = self.http.post(f"{url}/{path}", json=sent, headers=self._headers(model), timeout=model.timeout_s)
             self._note(r)
-            return r.status_code, r.json()
+            answer = r.json()
+            return r.status_code, heard_messages(answer) if model.api == "messages" and r.status_code == 200 else answer
+        except Unsupported as e:
+            return 400, {"error": {"message": str(e), "type": "invalid_request_error"}}
         except httpx.HTTPError as e:
             log.warning("model %s failed: %s", body.get("model"), type(e).__name__)
             return 502, {"error": {"message": "model provider unavailable", "type": "upstream_error"}}
@@ -73,12 +86,17 @@ class Transport:
             for line in to_events(self.sim(url).complete(plain, now), include_usage=True):
                 yield 200, line
             return
-        with self.http.stream("POST", f"{url}/chat/completions", json=body, headers=self._headers(model),
-                              timeout=model.timeout_s) as r:  # fmt: skip
+        try:
+            path, sent = _ask(model, body)
+        except Unsupported as e:
+            yield 400, json.dumps({"error": {"message": str(e), "type": "invalid_request_error"}})
+            return
+        headers = self._headers(model)
+        with self.http.stream("POST", f"{url}/{path}", json=sent, headers=headers, timeout=model.timeout_s) as r:
             self._note(r)
             if r.status_code != 200:
                 yield r.status_code, r.read().decode()
                 return
-            for line in r.iter_lines():
+            for line in heard_events(r.iter_lines()) if model.api == "messages" else r.iter_lines():
                 if line:
                     yield 200, line

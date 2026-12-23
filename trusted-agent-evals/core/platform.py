@@ -31,6 +31,7 @@ class Settings:
     domain: str  # demo, claims, or a path to domain.yaml
     catalog: str
     gateway_token: str = ""
+    oidc_config: str = ""  # path to the YAML file for single sign-on
     console_users: str = ""  # path to the YAML file of who may sign in
     retention_days: int = 90
     hold_wait_s: float = 60
@@ -39,6 +40,7 @@ class Settings:
     model_day_budget: float = 0.0  # USD that one new-model test may cost; 0 turns the automatic tests off
     screen_policy: str = str(POLICIES / "dev.yaml")
     rollout_policy: str = str(POLICIES / "rollout.yaml")
+    neoclouds: str = str(POLICIES / "neoclouds.yaml")
     ops_policy: str = str(POLICIES / "ops.yaml")
     gateway_replicas: int = 1  # gateway processes that share the providers' limits
     max_wait_s: float = 15.0  # how long a call may wait for room before it is refused
@@ -67,16 +69,29 @@ class Platform:
         self.settings = settings
         self.blobs = open_blobs(settings.blobs, settings.data_key)
         self.store = Store(settings.database_url, self.blobs, settings.retention_days)
-        self.catalog = Catalog.model_validate(yaml.safe_load(Path(settings.catalog).read_text()))
+        self.catalog = self._read_catalog()
         self.adapter: DomainAdapter = open_adapter(settings.domain, self.store)
         self.transport = Transport()
         self._spent: tuple[float, Any, dict[str, float]] = (-1e9, None, {})
         self.refresh_judge()
 
+    def _read_catalog(self) -> Catalog:
+        """The file, plus the models that were trained for this deployment."""
+        import sqlalchemy as sa
+
+        from core.store import specialist
+
+        found = yaml.safe_load(Path(self.settings.catalog).read_text())
+        rows = self.store.rows(sa.select(specialist.c.name, specialist.c.record))
+        own = {r["name"]: r["record"]["entry"] for r in rows if r["record"].get("entry")}
+        # One whose backup has left the catalog goes with it, rather than making the whole catalog unreadable.
+        own = {k: v for k, v in own.items() if all(b in found["models"] for b in v["backups"])}
+        return Catalog.model_validate({**found, "models": {**own, **found["models"]}})
+
     def reload_catalog(self) -> None:
         """Pick up an edited catalog while running. A file with a mistake in it changes nothing."""
         try:
-            fresh = Catalog.model_validate(yaml.safe_load(Path(self.settings.catalog).read_text()))
+            fresh = self._read_catalog()
         except (OSError, ValueError, yaml.YAMLError):
             log.exception("the catalog could not be read; keeping the previous one")
             return
@@ -111,7 +126,8 @@ class Platform:
         self.adapter.extra_graders = [
             *rules,
             JudgeGrader(self.store, self.catalog, self.transport, self.settings.judge_model, text,
-                        not_for_calibration=approved["read_tasks"] if approved else None)
+                        not_for_calibration=approved["read_tasks"] if approved else None,
+                        domain=self.adapter.name)
         ]  # fmt: skip
 
     def check_budget(self, agent: str | None) -> None:

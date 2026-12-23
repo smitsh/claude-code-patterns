@@ -23,6 +23,9 @@ class Inputs(Strict):
     minutes_per_review: float = Field(0, ge=0)  # to allow or refuse one held action
     minutes_per_rework: float = Field(0, ge=0)  # to put one wrong answer right
     cost_per_severe_error: float = Field(0, ge=0)
+    cases_per_month: float = Field(0, ge=0)  # zero: go by the last week's pace
+    fee_per_month: float = Field(0, ge=0)  # what this platform costs to buy
+    platform_per_month: float = Field(0, ge=0)  # and to run: servers, database, storage
 
 
 def inputs(p: Platform) -> Inputs:

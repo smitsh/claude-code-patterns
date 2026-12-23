@@ -1,0 +1,21 @@
+# Where narrow steps may be trained and served. Nothing is sent anywhere unless a cloud is listed here, cleared for
+# customer data, and a person starts the training by name.
+#
+# api: openai   upload, train and ask for progress through OpenAI-style /files and /fine_tuning/jobs
+# api: manual   you take the file to the cloud yourself, and register the model that comes back
+#
+# Prices are per million tokens. For a dedicated GPU give usd_per_hour instead: its price per token then follows from
+# your own volume. Give both to see from how many calls a day a dedicated GPU is the cheaper of the two.
+#
+# clouds:
+#   my-cloud:
+#     base_url: https://inference.example/v1
+#     api_key_env: MY_CLOUD_KEY
+#     api: openai
+#     approved_for_customer_data: false
+#     base_models:
+#       some-open-model-8b:
+#         train_usd_per_million: 0.50
+#         prices: {input: 0.10, cached: 0.10, output: 0.10}
+#         usd_per_hour: 2.50
+clouds: {}
