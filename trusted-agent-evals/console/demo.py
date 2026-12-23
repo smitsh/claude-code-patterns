@@ -72,7 +72,9 @@ def _live_batch(settings: Settings, numbers: list[int], outage: bool = False) ->
     p = Platform(settings)
     scenario = scenario_of(settings.domain)
     engine = p.live_engine()
-    engine.failover.cooldown = 0.0
+    # Thirty days pass in a minute here, so nothing waits. The running demo uses the real pace.
+    engine.failover.cooldown = engine.failover.return_step_s = 0.0
+    engine.failover.start_rps = engine.failover.max_wait = 1000.0
     if outage:
         p.transport.outages.add("provider-a")
     tracker = Tracker(p.store, p.adapter, engine.counters)
@@ -195,7 +197,7 @@ def seed(settings: Settings, processes: int = 4, scale: float = 1.0, say=print) 
 class Traffic:
     """New tickets keep arriving over real HTTP, so there is something to watch and to decide."""
 
-    def __init__(self, url: str, token: str, outages: set[str], scenario, every_s: float = 5):
+    def __init__(self, url: str, token: str, outages: set[str], scenario, every_s: float = 2):
         self.outages, self.scenario, self.every = outages, scenario, every_s
         self.http = httpx.Client(base_url=url, timeout=900)
         self.token, self.seed = token, int(time.time()) % 10**6 + 100
@@ -260,6 +262,9 @@ def make_settings(folder: Path, domain: str = "demo") -> tuple[Settings, dict[st
         for name, source in (("catalog", f"configs/{domain}/catalog"), ("screen", "policies/dev"),
                              ("release", "policies/noisy-agent")):  # fmt: skip
             shutil.copy(ROOT / (source + ".yaml"), folder / (name + ".yaml"))
+        # Stages of minutes, not days, so that there is something to watch.
+        quick = {"stages": [0.2, 0.5], "min_verified": 6, "min_hours": 0, "margin": 0.6}
+        (folder / "rollout.yaml").write_text(yaml.safe_dump(quick))
     s = json.loads(kept.read_text())
     if s.get("domain", "demo") != domain:
         raise SystemExit(f"{folder} holds the {s.get('domain', 'demo')} demo; choose another folder")
@@ -268,14 +273,17 @@ def make_settings(folder: Path, domain: str = "demo") -> tuple[Settings, dict[st
         data_key=s["data_key"], domain=domain, catalog=str(folder / "catalog.yaml"),
         gateway_token=s["gateway_token"], hold_wait_s=600, model_day_budget=1000,
         screen_policy=str(folder / "screen.yaml"), release_policy=str(folder / "release.yaml"),
+        rollout_policy=str(folder / "rollout.yaml"),
     ), s["users"]  # fmt: skip
 
 
 def build(settings: Settings, tokens: dict[str, str], url: str):
     from console.app import _digest, create_console
+    from gateway import keeper
 
     p = Platform(settings)
-    gateway, *_ = p.gateway()
+    gateway, engine, *_ = p.gateway()
+    keeper.start(p, engine)
     traffic = Traffic(url, settings.gateway_token, p.transport.outages, scenario_of(settings.domain))
     users = [{"name": f"Demo {r}", "role": r, "token_sha256": _digest(t)} for r, t in tokens.items()]
     app = create_console(p, users, secure=False, demo=traffic)

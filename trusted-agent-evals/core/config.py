@@ -105,13 +105,21 @@ class Prices(Strict):
         return (fresh * self.uncached + cached_tokens * self.cached + output_tokens * self.output) / 1e6
 
 
+class Limits(Strict):
+    """What the provider allows this account. Unset: no known limit; a 429 still slows calls down."""
+
+    requests_per_minute: float | None = Field(None, gt=0)
+    tokens_per_minute: float | None = Field(None, gt=0)
+
+
 class Model(Strict):
     base_url: str  # OpenAI-compatible, or sim:<adapter>; ${VARS} are read from the environment
     api_key_env: str | None = None
     provider: str  # who runs it; a backup has to be someone else
     approved_for_customer_data: bool = False
     timeout_s: float = 60
-    backups: list[str] = []  # tried in order when this model fails
+    backups: list[str] = []  # share its tasks when this model fails
+    limits: Limits = Limits()
     allow_unproven_backups: bool = False  # true: accept a backup that has not passed the gate
     prices: Prices
     size: Literal["large", "small"] = "large"

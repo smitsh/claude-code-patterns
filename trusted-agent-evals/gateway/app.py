@@ -8,15 +8,17 @@ import hmac
 import json
 import logging
 import time
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
+import anyio.to_thread
 import httpx
 from fastapi import Body, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from core.config import UnknownModel
-from core.engine import Engine, RunState
-from core.failover import is_outage
+from core.engine import Engine, RunState, no_room, tokens_of
+from core.failover import NoCapacity, should_move
 from core.store import Refused
 from core.stream import Assembler, to_events
 from core.trace import infer_step
@@ -25,10 +27,17 @@ from gateway.tracker import PLAIN, Tracker
 from replay.capture import add_outcomes
 
 log = logging.getLogger("gateway")
+THREADS = 400
 
 
 def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> FastAPI:
-    app = FastAPI(title="Agent gateway", docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def room(_):
+        # A call that waits its turn, or for a person, occupies a thread. The usual 40 would soon be used up.
+        anyio.to_thread.current_default_thread_limiter().total_tokens = THREADS
+        yield
+
+    app = FastAPI(title="Agent gateway", lifespan=room, docs_url=None, redoc_url=None, openapi_url=None)
 
     def check(authorization: str) -> None:
         if not hmac.compare_digest(authorization.removeprefix("Bearer ").encode(), token.encode()):
@@ -89,7 +98,8 @@ def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> 
             usage = (body.get("stream_options") or {}).get("include_usage", False)
             lines = (line + "\n\n" for line in to_events(answer, usage))
             return StreamingResponse(lines, media_type="text/event-stream", headers=headers)
-        return JSONResponse(answer, status, headers=headers)
+        wait = (answer.get("error") or {}).get("retry_after") if status == 503 and isinstance(answer, dict) else None
+        return JSONResponse(answer, status, headers=headers | ({"retry-after": str(wait)} if wait else {}))
 
     def _guard(run_id, messages, proposed) -> dict[str, str]:
         try:
@@ -121,7 +131,7 @@ def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> 
         held, wanted = None, body["model"]
         original = dict(whole)
         try:
-            for status, name, line in _first_working_stream(body["model"], sent, at):
+            for status, name, line in _first_working_stream(state, body["model"], sent, at):
                 whole["model"] = name
                 if status != 200:
                     yield "data: " + line.replace("\n", " ") + "\n\n"
@@ -147,26 +157,36 @@ def create_app(engine: Engine, tracker: Tracker, guards: Guards, token: str) -> 
         if held:
             yield held + "\n\n"
 
-    def _first_working_stream(wanted, sent, at):
+    def _first_working_stream(state, wanted, sent, at):
         """Fail over until something has been sent to the agent; after that, a stream cannot be restarted."""
-        names = list(engine.failover.order(wanted)) if engine.failover else [wanted]
-        for i, name in enumerate(names):
-            begun, status = False, 502
-            try:
-                for status, line in engine.transport.stream(engine.catalog.approved(name), {**sent, "model": name}, at):
-                    if is_outage(status) and i + 1 < len(names):
-                        break
-                    begun = True
-                    yield status, name, line
-            except httpx.HTTPError:
-                status = 502
-                if begun or i + 1 == len(names):
-                    raise
-            finally:
-                if engine.failover:
-                    engine.failover.report(name, status)
-            if begun:
-                engine.counters["failed_over"] += name != wanted
-                return
+        paced, last = engine.failover, None
+        try:
+            names = paced.calls(wanted, state.key, tokens_of(sent), state.priority) if paced else [wanted]
+            for name in names:
+                begun, status = False, 502
+                try:
+                    for status, line in engine.transport.stream(
+                        engine.catalog.approved(name), {**sent, "model": name}, at
+                    ):
+                        if should_move(status):
+                            last = status, name, line
+                            break
+                        begun = True
+                        yield status, name, line
+                except httpx.HTTPError:
+                    status = 502
+                    last = status, name, json.dumps({"error": {"message": "model provider unavailable"}})
+                    if begun:
+                        raise
+                finally:
+                    if paced:
+                        paced.report(name, status, engine.transport.retry_after)
+                if begun:
+                    engine.counters["failed_over"] += name != wanted
+                    return
+        except NoCapacity as e:
+            last = 503, wanted, json.dumps(no_room(e))
+        if last:
+            yield last
 
     return app

@@ -36,6 +36,7 @@ class World:
         self.store, self.adapter = self.p.store, self.p.adapter
         self.app, self.engine, self.tracker, self.guards = self.p.gateway()
         self.guards.poll_s = 0.01
+        self.engine.failover.start_rps, self.engine.failover.backoff_s = 1000.0, 0.01
         self.http = TestClient(self.app, headers={"authorization": f"Bearer {TOKEN}"})
 
     def ask(self, body, **headers):

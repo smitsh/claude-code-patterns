@@ -227,6 +227,27 @@ rubric = Table(
     Column("approved_at", TS),
 )  # fmt: skip
 
+rollout = Table(
+    "rollout", md,  # a change going live in stages, next to what was live before
+    Column("rollout_id", String, primary_key=True),
+    Column("decision_id", String, nullable=False),
+    Column("config_id", String, nullable=False),
+    Column("control", String, nullable=False),
+    Column("status", String, nullable=False, index=True),  # running | finished | reverted | stopped
+    Column("stage", Integer, nullable=False),
+    Column("share", Float, nullable=False),
+    Column("started_at", TS, nullable=False),
+    Column("stage_at", TS, nullable=False),
+    Column("ended_at", TS),
+    Column("approved_by", String, nullable=False),
+    Column("record", JSON, nullable=False),
+)  # fmt: skip
+gateway_state = Table(
+    "gateway_state", md,  # what each gateway process last said about itself
+    Column("process", String, primary_key=True),
+    Column("at", TS, nullable=False),
+    Column("record", JSON, nullable=False),
+)  # fmt: skip
 seen_model = Table(
     "seen_model", md,  # the catalog as it was at the last look, to notice a new model or price
     Column("model", String, primary_key=True),

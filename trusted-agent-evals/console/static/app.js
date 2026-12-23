@@ -284,8 +284,8 @@ const screens = {
           d.test_set_uses > 0 && h("p", { class: "small muted" }, `This test set has now judged ${plural(d.test_set_uses, "change")}. Freeze a fresh one from time to time, because a set that is used often becomes easier to pass by luck.`)),
         d.outdated && h("p", {}, mark("wait", "What is live has changed since this test, so the comparison is out of date.")),
         d.approved_by && h("p", {}, mark("good", `Approved by ${d.approved_by}`)),
-        d.evidence && h("div", { class: "row" }, d.verdict === "switch" && !d.approved_by && !d.outdated && allowed("modelday", "release") && button("Switch new tasks to it", async () => {
-          if (await agree(`Use ${d.model} for ${d.result.where} of all new tasks? Your name is recorded, and you can roll back at any time.`, "Switch")) { await api(`releases/${d.evidence}/approve`, {}); await render(); } }, { class: "main" }),
+        d.evidence && h("div", { class: "row" }, d.verdict === "switch" && !d.approved_by && !d.outdated && allowed("modelday", "release") && button("Start the switch", async () => {
+          if (await agree(`Use ${d.model} for ${d.result.where}? It begins with a small share of new tasks and grows only while it holds up. Your name is recorded.`, "Start")) { await api(`releases/${d.evidence}/approve`, {}); await render(); } }, { class: "main" }),
           allowed("modelday", "traces") && button("Compare the answers side by side", showCases)), box);
     };
     return [heading("New models", "When a model is added or a price changes, it is tried on your own past work, and the verdict lands here. Nothing switches until a person says so."),
@@ -310,7 +310,11 @@ const screens = {
   reliability: { name: "Reliability", needs: "overview", live: true, async draw() {
     const r = await api("reliability");
     const both = [["Tasks that used a backup", r.with_failover], ["Other tasks on the same setup", r.without]];
-    return [heading("Reliability", "If a provider fails, the call moves to the next usable model at once. After three failures in a row the model is skipped, and one call every 30 seconds checks whether it is back."),
+    return [heading("Reliability", "A model that fails is skipped, and its calls move to the backups at a pace that starts low and doubles every ten seconds, within their limits. Urgent calls go first; what fits nowhere waits briefly and is then refused with a time to retry. A recovered model gets its tasks back in steps."),
+      r.gateways > 0 && card("Right now", `As reported by ${plural(r.gateways, "gateway process", "gateway processes")} in the last seconds.`,
+        table([["Model", (x) => x.model], ["State", (x) => (!x.now ? none : { up: mark("good", "Up"), slowed: mark("wait", "Slowed down by the provider"), returning: mark("wait", `Returning: ${share(x.now.share)} of its tasks`), down: mark("bad", "Down") }[x.now.state])],
+          ["Calls a second", (x) => (x.now ? x.now.per_second.toFixed(1) : none), true], ["Allowed", (x) => (x.now && x.now.allowed !== null ? x.now.allowed.toFixed(1) : "no known limit"), true], ["Waiting", (x) => (x.now ? count(x.now.waiting) : none), true]], r.models),
+        h("p", { class: "small muted" }, `Since the gateway started: ${count(r.pressure.moved)} calls moved, ${count(r.pressure.waited)} waited their turn, ${count(r.pressure.throttled)} throttled by a provider, ${count(r.pressure.retried)} retried, ${count(r.pressure.refused)} refused.`)),
       card("Failover paths", "A backup takes traffic only if it is cleared for customer data and has passed the release gate on your tasks.",
         r.models.map((m) => h("div", { class: "path" }, m.path.map((n, i) => [i > 0 && h("span", { class: "muted" }, "→ then"),
           h("div", { class: "node" + (n.usable ? "" : " off") }, h("div", {}, h("strong", {}, n.model), " ", (r.models.find((x) => x.model === n.model).state === "down") ? mark("bad", "Down") : mark("good", "Up")),
@@ -324,7 +328,7 @@ const screens = {
       card("What failover did to cost and quality", "Last 30 days.", table([["", (x) => x[0]], ["Tasks", (x) => count(x[1].tasks), true], ["Cost per task", (x) => money(x[1].cost_per_task), true], ["Success", (x) => share(x[1].success), true], ["Verified", (x) => count(x[1].graded), true], ["Severe errors", (x) => count(x[1].severe), true]], both))];
   } },
 
-  releases: { name: "Releases", needs: "overview", async draw() {
+  releases: { name: "Releases", needs: "overview", live: true, async draw() {
     const r = await api("releases");
     const can = me.may.includes("release");
     return [heading("Releases", "Every change is compared with the agent as it was on the same frozen past tasks. All checks must pass, and then a named person decides."),
@@ -332,10 +336,17 @@ const screens = {
         can && h("div", { class: "row" }, r.active && button("Roll back", async () => {
           if (await agree(`Go back to ${r.previous || "the agent as it was"} for new tasks?`, "Roll back")) { await api("rollback", {}); await render(); }
         }), button(r.passthrough ? "Resume the release" : "Pause all changes", async () => { await api("passthrough", { on: !r.passthrough }); await render(); })))),
+      r.rollouts.slice(0, 5).map((x) => { const n = x.numbers, pct = (s, k) => (s.graded ? share(s[k] / s.graded) : none); const name = { running: `${x.config} is on trial with ${share(x.share)} of new tasks`, finished: `${x.config} went fully live`, reverted: `${x.config} was stepped back automatically`, stopped: `${x.config} was stopped` }[x.status];
+        return card(name, `Approved by ${x.approved_by}. New tasks are split at random between it and ${x.control === "as-is" ? "the agent as it is" : x.control}.`,
+          x.status === "running" && h("ol", { class: "stages" }, r.stages.map((s) => h("li", { class: s < x.share ? "done" : s === x.share ? "on" : "" }, share(s)))),
+          n && table([["", (s) => s[0]], ["Tasks", (s) => count(s[1].tasks), true], ["Verified", (s) => count(s[1].graded), true], ["Success", (s) => pct(s[1], "passed"), true], ["Severe errors", (s) => count(s[1].severe), true], ["Failed calls", (s) => plural(s[1].broken, "task"), true], ["Cost per task", (s) => (s[1].tasks ? money(s[1].cost) : none), true]], [["On trial", n.new], ["As before", n.old]]),
+          n && h("p", {}, n.missing.length ? `Before it grows it needs ${n.missing.join(", and ")}.` : "Ready to grow at the next check."),
+          h("details", { open: x.status === "reverted" }, h("summary", {}, "What happened"), h("ul", {}, x.events.map((e) => h("li", {}, `${when(e.at)}: ${e.what}`)))),
+          x.status === "running" && can && button("Stop and go back", async () => { if (await agree(`Give all new tasks to ${x.control === "as-is" ? "the agent as it is" : x.control} again?`, "Stop")) { await api("rollback", {}); await render(); } })); }),
       r.decisions.map((d) => card(d.config, d.what,
         h("div", { class: "row apart" }, h("div", { class: "row" }, d.result === "ship" ? mark("good", "Passed the gate") : mark("bad", "Blocked by the gate"), d.live && h("strong", {}, "Live"), d.result === "ship" && d.backup_for.length > 0 && h("strong", {}, `Cleared as a backup for ${d.backup_for.join(", ")}`),
           h("span", { class: "muted small" }, `${when(d.at)}, ${plural(d.success.tasks, "task")} of ${d.versions.dataset.name}${d.approved_by ? `; approved by ${d.approved_by}` : ""}`)),
-        can && d.result === "ship" && !d.approved_by && button(d.backup_for.length ? "Use for everything" : "Make live", async () => { if (await agree(`Use ${d.config} for all new tasks? Your name is recorded.`, "Use it")) { await api(`releases/${d.id}/approve`, {}); await render(); } }, { class: d.backup_for.length ? "" : "main" })),
+        can && d.result === "ship" && !d.approved_by && button(d.backup_for.length ? "Use for everything" : "Make live", async () => { if (await agree(`Start giving ${d.config} to new tasks? It begins with a small share and grows only while it holds up. Your name is recorded.`, "Start")) { await api(`releases/${d.id}/approve`, {}); await render(); } }, { class: d.backup_for.length ? "" : "main" })),
         h("p", {}, `Cost per successful task ${money(d.cost.baseline)} → ${money(d.cost.candidate)}`, d.cost.cut !== null && ` (${share(Math.abs(d.cost.cut))} ${d.cost.cut >= 0 ? "lower" : "higher"})`, `. Success ${share(d.success.baseline)} → ${share(d.success.candidate)}. Severe errors ${share(d.severe.baseline_rate, 2)} → ${share(d.severe.candidate_rate, 2)}.`),
         h("details", { open: d.result !== "ship" }, h("summary", {}, "Checks"), h("ul", { class: "plain" }, Object.entries(d.checks).map(([k, c]) => h("li", {}, mark(c.passed ? "good" : "bad", words(k)), h("span", { class: "muted small" }, "  " + c.detail)))),
           h("p", { class: "muted small" }, `Dataset ${d.versions.dataset.hash.slice(0, 12)}, config ${d.versions.configs.candidate.hash.slice(0, 12)}, graders ${Object.entries(d.versions.graders).map((g) => g.join(" ")).join(", ")}`))))];

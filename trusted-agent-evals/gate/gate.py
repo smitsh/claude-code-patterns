@@ -12,7 +12,7 @@ import sqlalchemy as sa
 import yaml
 
 from core.config import Strict
-from core.store import Refused, Store, config, content_hash, decision, now, registry
+from core.store import Refused, Store, config, content_hash, decision, now, registry, rollout
 from gate import stats
 
 
@@ -164,8 +164,8 @@ def decide(store: Store, baseline: str, candidate: str, policy: Policy) -> dict[
     return r
 
 
-def approve(store: Store, decision_id: str, by: str) -> str:
-    """Make a passing candidate the live config, on a named person's authority."""
+def check_approval(store: Store, decision_id: str, by: str) -> tuple[str, list[Any]]:
+    """The config that this person may take live, and the writes that record the approval."""
     if not by.strip():
         raise Refused("an approval needs a name")
     row = store.one(sa.select(decision).where(decision.c.decision_id == decision_id))
@@ -179,17 +179,30 @@ def approve(store: Store, decision_id: str, by: str) -> str:
         raise Refused(f"already approved by {row['approved_by']}")
     config_id = store.get_evaluation(row["candidate"])["config_id"]
     hashes = sorted({s["prompt_hash"] for s in store.eval_steps(row["candidate"]) if s["prompt_hash"]})
-    active = store.registry()["active"]
-    store.write(
+    return config_id, [
         decision.update().where(decision.c.decision_id == decision_id).values(approved_by=by, approved_at=now()),
         config.update().where(config.c.config_id == config_id).values(prompt_hashes=hashes),
-        registry.update().values(active=config_id, previous=active),
-    )
+    ]
+
+
+def approve(store: Store, decision_id: str, by: str) -> str:
+    """Make a passing candidate live for all new tasks at once. gate.rollout does it in stages."""
+    config_id, writes = check_approval(store, decision_id, by)
+    if store.one(sa.select(rollout.c.rollout_id).where(rollout.c.status == "running")):
+        raise Refused("another change is being rolled out; wait for it or stop it first")
+    active = store.registry()["active"]
+    store.write(*writes, registry.update().values(active=config_id, previous=active))
     return config_id
 
 
 def rollback(store: Store) -> str | None:
+    """Undo the latest step: end a running rollout, or go back to the config before this one."""
+    from gate.rollout import current, stop
+
     reg = store.registry()
+    if current(store):
+        stop(store, "Stopped", "rolled back")
+        return reg["active"]
     if reg["active"] is None:
         raise Refused("no config is live, so there is nothing to roll back")
     store.write(registry.update().values(active=reg["previous"], previous=None))

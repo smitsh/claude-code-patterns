@@ -12,9 +12,10 @@ import sqlalchemy as sa
 
 from core.failover import Failover
 from core.platform import Platform
-from core.store import audit, decision, hold, incident, now, outcome, report, run, step, task
+from core.store import audit, decision, gateway_state, hold, incident, now, outcome, report, rollout, run, step, task
 from core.store import rubric as rubric_table
 from core.trace import conversation
+from gate import rollout as rollout_steps
 from gate.gate import load_policy
 from graders import rubric
 from optimize import modelday, whatif
@@ -159,7 +160,9 @@ def models(p: Platform) -> dict[str, Any]:
 
 
 def reliability(p: Platform) -> dict[str, Any]:
+    p.reload_catalog()
     failover = Failover(p.store, p.catalog)
+    fresh = p.store.rows(sa.select(gateway_state).where(gateway_state.c.at > now() - timedelta(seconds=30)))
     events = p.store.rows(sa.select(incident).order_by(incident.c.opened_at.desc()).limit(50))
     down = {e["model"] for e in events if e["closed_at"] is None}
     since = now() - timedelta(days=DAYS)
@@ -185,7 +188,7 @@ def reliability(p: Platform) -> dict[str, Any]:
     return {
         "models": [
             {"model": n, "provider": m.provider, "state": "down" if n in down else "up", "path": failover.path(n),
-             "moved_calls": moved.get(n, 0)}
+             "moved_calls": moved.get(n, 0), "now": _traffic([g["record"]["models"].get(n) for g in fresh])}
             for n, m in p.catalog.models.items()
         ],
         "incidents": [
@@ -195,8 +198,31 @@ def reliability(p: Platform) -> dict[str, Any]:
         ],
         "with_failover": totals(run.c.run_id.in_(touched)),
         "without": totals(run.c.run_id.not_in(touched), run.c.config_id.in_(configs)),
+        "gateways": len(fresh),
+        "pressure": {k: sum(g["record"]["counters"].get(k, 0) for g in fresh)
+                     for k in ("moved", "waited", "refused", "throttled", "retried")},
         "providers": sorted({m.provider for m in p.catalog.models.values()}),
     }  # fmt: skip
+
+
+def _traffic(seen: list[dict[str, Any] | None]) -> dict[str, Any] | None:
+    """One line about a model from what every gateway process reports."""
+    seen = [s for s in seen if s]
+    if not seen:
+        return None
+    worst = min(seen, key=lambda s: ["down", "returning", "slowed", "up"].index(s["state"]))
+    allowed = [s["allowed_per_second"] for s in seen]
+    return {"state": worst["state"], "share": worst["share"], "per_second": sum(s["per_second"] for s in seen),
+            "waiting": sum(s["waiting"] for s in seen), "allowed": None if None in allowed else sum(allowed)}  # fmt: skip
+
+
+def rollouts(p: Platform) -> dict[str, Any]:
+    policy = rollout_steps.load(p.settings.rollout_policy)
+    rows = p.store.rows(sa.select(rollout).order_by(rollout.c.started_at.desc()).limit(10))
+    out = [{"id": r["rollout_id"], "config": r["config_id"], "control": r["control"], "status": r["status"],
+            "share": r["share"], "approved_by": r["approved_by"], "events": r["record"],
+            "numbers": rollout_steps.numbers(p.store, r, policy) if r["status"] == "running" else None} for r in rows]  # fmt: skip
+    return {"rollouts": out, "stages": [*policy.stages, 1.0]}
 
 
 def releases(p: Platform) -> dict[str, Any]:
@@ -214,7 +240,8 @@ def releases(p: Platform) -> dict[str, Any]:
             "backup_for": [n for n, m in p.catalog.models.items() if cfg.model in m.backups],
             **{k: r[k] for k in ("checks", "cost", "success", "severe", "versions", "attacks")},
         })  # fmt: skip
-    return {"active": reg["active"], "previous": reg["previous"], "passthrough": reg["passthrough"], "decisions": out}
+    return {"active": reg["active"], "previous": reg["previous"], "passthrough": reg["passthrough"], "decisions": out,
+            **rollouts(p)}  # fmt: skip
 
 
 def traces(p: Platform, page: int, only: str) -> dict[str, Any]:

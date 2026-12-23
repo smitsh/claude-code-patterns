@@ -6,7 +6,6 @@ import argparse
 import json
 import random
 import sys
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -150,9 +149,14 @@ def cmd_suggest(p: Platform, a) -> None:
 
 
 def cmd_approve(p: Platform, a) -> None:
+    from gate import rollout
     from gate.gate import approve
 
-    print(f"{approve(p.store, a.decision, a.by)} is live for new tasks")
+    if a.at_once:
+        print(f"{approve(p.store, a.decision, a.by)} is live for new tasks")
+    else:
+        r = rollout.start(p.store, a.decision, a.by, rollout.load(p.settings.rollout_policy))
+        print(f"{r['config_id']} now gets {r['share']:.0%} of new tasks; the running gateway takes it from there")
 
 
 def cmd_rollback(p: Platform, a) -> None:
@@ -219,20 +223,16 @@ def cmd_otel(p: Platform, a) -> None:
 def cmd_serve(p: Platform, a) -> None:
     import uvicorn
 
+    from gateway import keeper
+
     if a.what == "gateway":
-        app = p.gateway()[0]
-        threading.Thread(target=_follow_catalog, args=(p,), daemon=True).start()
+        app, engine, *_ = p.gateway()
+        keeper.start(p, engine)
     else:
         from console.app import create_console, load_users
 
         app = create_console(p, load_users(p.settings.console_users), secure=not a.insecure_cookie)
     uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
-
-
-def _follow_catalog(p: Platform) -> None:
-    while True:
-        time.sleep(30)
-        p.reload_catalog()
 
 
 def cmd_user(a) -> None:
@@ -296,7 +296,14 @@ def parser() -> argparse.ArgumentParser:
     add("suggest", cmd_suggest, "Write fixes as configs, and try them out with --test", arg("--dataset", required=True),
         arg("--out", default="suggested"), arg("--prefix", default="fix"), arg("--test", action="store_true"),
         arg("--repeats", type=int, default=3), jobs, arg("--policy", default=str(POLICIES / "dev.yaml")))  # fmt: skip
-    add("approve", cmd_approve, "Make a passing change live", arg("decision"), arg("--by", required=True))
+    add(
+        "approve",
+        cmd_approve,
+        "Make a passing change live",
+        arg("decision"),
+        arg("--by", required=True),
+        arg("--at-once", action="store_true", help="skip the gradual rollout"),
+    )
     add("rollback", cmd_rollback, "Go back to the previous live config")
     add("passthrough", cmd_passthrough, "Stop or resume optimizing at once", arg("state", choices=["on", "off"]))
     add("calibrate-judge", cmd_judge, "Compare the AI judge with expert labels", arg("labels"))

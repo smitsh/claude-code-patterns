@@ -162,8 +162,6 @@ class DomainAdapter:
         from replay.sandbox import call_key
 
         spec = self._tools.get(tool)
-        if spec is None and tool in self.domain.delegates:
-            return "read"  # in a replay its answer has to come from the record; making one up would mislead
         for c in task.snapshot:
             if call_key(c["tool"], c["args"], spec) == call_key(tool, args, spec):
                 return c["result"]
@@ -174,6 +172,8 @@ class DomainAdapter:
 
     def kind(self, tool: str) -> str:
         spec = self._tools.get(tool)
+        if spec is None and tool in self.domain.delegates:
+            return "read"  # in a replay its answer has to come from the record; making one up would mislead
         return spec.kind if spec else "write"  # a tool nobody described may have side effects
 
     def external_id(self, messages: list[dict[str, Any]]) -> str | None:

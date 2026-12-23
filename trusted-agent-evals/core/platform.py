@@ -36,6 +36,10 @@ class Settings:
     judge_rubric: str = ""
     model_day_budget: float = 0.0  # USD that one new-model test may cost; 0 turns the automatic tests off
     screen_policy: str = str(POLICIES / "dev.yaml")
+    rollout_policy: str = str(POLICIES / "rollout.yaml")
+    gateway_replicas: int = 1  # gateway processes that share the providers' limits
+    max_wait_s: float = 15.0  # how long a call may wait for room before it is refused
+    failover_start_rps: float = 5.0  # first pace of calls that move to a backup; it doubles every 10 seconds
     release_policy: str = str(POLICIES / "default.yaml")
 
     @classmethod
@@ -44,7 +48,9 @@ class Settings:
         if missing:
             raise SystemExit("not set: " + ", ".join(missing))
         values = {k: os.environ[k.upper()] for k in cls.__dataclass_fields__ if os.environ.get(k.upper())}
-        for k, kind in (("retention_days", int), ("hold_wait_s", float), ("model_day_budget", float)):
+        kinds = {"retention_days": int, "hold_wait_s": float, "model_day_budget": float, "gateway_replicas": int,
+                 "max_wait_s": float, "failover_start_rps": float}  # fmt: skip
+        for k, kind in kinds.items():
             if k in values:
                 values[k] = kind(values[k])
         return cls(**values)
@@ -103,7 +109,10 @@ class Platform:
         return Engine(self.catalog, self.transport, self.store.cipher.mac)
 
     def live_engine(self) -> Engine:
-        return Engine(self.catalog, self.transport, self.store.cipher.mac, failover=Failover(self.store, self.catalog))
+        s = self.settings
+        failover = Failover(self.store, self.catalog, replicas=s.gateway_replicas, max_wait_s=s.max_wait_s,
+                            start_rps=s.failover_start_rps)  # fmt: skip
+        return Engine(self.catalog, self.transport, self.store.cipher.mac, failover=failover)
 
     def gateway(self):
         """(app, engine, tracker, guards)"""

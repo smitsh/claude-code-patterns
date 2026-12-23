@@ -200,3 +200,11 @@ def test_ungraded_tasks_block_the_gate(world):
         world.store, world.run("test"), world.run("test", {"config_id": "c", "cache": {"affinity": True}}), LOOSE
     )
     assert not r["checks"]["graded"]["passed"] and json.dumps(r, default=str)
+
+
+def test_a_hand_over_is_never_answered_with_something_made_up(world):
+    world.tasks(1)
+    given = world.adapter.load_task(world.rows(task)[0]["task_id"])
+    assert world.adapter.kind("task") == "read" and world.adapter.kind("nobody_described_this") == "write"
+    with pytest.raises(KeyError):
+        world.adapter.snapshot(given, "task", {"description": "a new wording"})

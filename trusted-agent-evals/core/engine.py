@@ -12,7 +12,7 @@ from typing import Any
 
 from core import context, routing
 from core.config import Catalog, Config
-from core.failover import Failover, is_outage
+from core.failover import Failover, NoCapacity, should_move
 from core.trace import add_step, infer_step, new_trace
 from core.transport import Transport
 
@@ -38,6 +38,7 @@ class RunState:
     config: Config
     key: str = "run"  # stable per run; used for cache affinity
     live: bool = False
+    priority: str = "normal"  # high | normal | low: who goes first when there is not enough room
     salt: str | None = None  # replays only: a separate cache namespace
     mode: str = "optimize"
     escalated: list[str] = field(default_factory=list)
@@ -177,12 +178,20 @@ class Engine:
     def _send(self, state, sent, original, step_type, mode, check=False) -> tuple[int, dict]:
         wire = _salted(sent, state.salt) if state.salt else sent
         at, started, wanted = self.clock(), time.monotonic(), sent["model"]
-        for name in self.failover.order(wanted) if self.failover and state.live else [wanted]:
-            status, answer = self.transport.complete(self.catalog.approved(name), {**wire, "model": name}, at)
-            if self.failover and state.live:
-                self.failover.report(name, status)
-            if not is_outage(status):
-                break
+        paced = self.failover if self.failover and state.live else None
+        name = wanted
+        try:
+            for name in paced.calls(wanted, state.key, tokens_of(wire), state.priority) if paced else [wanted]:
+                status = 502
+                try:
+                    status, answer = self.transport.complete(self.catalog.approved(name), {**wire, "model": name}, at)
+                finally:
+                    if paced:
+                        paced.report(name, status, self.transport.retry_after)
+                if not should_move(status):
+                    break
+        except NoCapacity as e:
+            name, status, answer = wanted, 503, no_room(e)
         if name != wanted:
             sent = {**sent, "model": name}
             self.counters["failed_over"] += status == 200
@@ -221,6 +230,16 @@ class Engine:
             input_tokens=tokens[0], cached_tokens=tokens[1], output_tokens=tokens[2], cost=cost, latency_ms=latency_ms,
             at=at, escalated=escalated, failover_from=failover_from, prompt_hash=context.prompt_hash(original, state.config.context),
         )  # fmt: skip
+
+
+def tokens_of(body: dict[str, Any]) -> int:
+    """Roughly what the provider will count against the limit."""
+    return len(json.dumps([body["messages"], body.get("tools")])) // 4 + 300
+
+
+def no_room(e: NoCapacity) -> dict[str, Any]:
+    text = "All models that may take this call are busy or down. Try again later."
+    return {"error": {"message": text, "type": "capacity", "retry_after": e.retry_after}}
 
 
 def _refusal(answer: dict[str, Any], refused: dict[str, str]) -> list[dict[str, Any]]:

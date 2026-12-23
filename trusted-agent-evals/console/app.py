@@ -18,7 +18,8 @@ from pydantic import BaseModel
 from console import data
 from core.platform import Platform
 from core.store import Refused, audit, now, registry
-from gate.gate import approve, rollback
+from gate import rollout
+from gate.gate import rollback
 from gateway.guard import decide_hold
 from graders import rubric
 from graders.rubric import Criterion
@@ -282,9 +283,9 @@ def create_console(p: Platform, users: list[dict[str, str]], secure: bool = True
     @app.post("/api/releases/{decision_id}/approve")
     def release(decision_id: str, user: Annotated[User, may("release")]):
         p.reload_catalog()
-        live = approve(p.store, decision_id, user.name)
-        log(user, "approved release", f"{decision_id} ({live})")
-        return {"live": live}
+        r = rollout.start(p.store, decision_id, user.name, rollout.load(p.settings.rollout_policy))
+        log(user, "approved release", f"{decision_id} ({r['config_id']})")
+        return {"config": r["config_id"], "share": r["share"]}
 
     @app.post("/api/rollback")
     def back(user: Annotated[User, may("release")]):

@@ -40,6 +40,22 @@ def lower_bound(gained: int, lost: int, n: int, z: float = Z95) -> float:
     return lo
 
 
+def wilson(wins: int, n: int, z: float) -> tuple[float, float]:
+    if n == 0:
+        return 0.0, 1.0
+    p, zz = wins / n, z * z
+    middle, half = p + zz / (2 * n), z * math.sqrt(p * (1 - p) / n + zz / (4 * n * n))
+    return (middle - half) / (1 + zz / n), (middle + half) / (1 + zz / n)
+
+
+def difference(a: int, n: int, b: int, m: int, z: float) -> tuple[float, float]:
+    """Newcombe's bounds on a/n - b/m, for two separate groups of tasks."""
+    if not n or not m:
+        return -1.0, 1.0
+    (al, au), (bl, bu), d = wilson(a, n, z), wilson(b, m, z), a / n - b / m
+    return (d - math.sqrt((a / n - al) ** 2 + (bu - b / m) ** 2), d + math.sqrt((au - a / n) ** 2 + (b / m - bl) ** 2))
+
+
 def pairs_needed(discordance: float, margin: float = 0.02, power: float = 0.8) -> int:
     """Pairs for a non-inferiority test when true quality is unchanged."""
     z = Z95 + NormalDist().inv_cdf(power)

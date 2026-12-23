@@ -24,6 +24,7 @@ from core.context import prompt_hash
 from core.engine import RunState
 from core.store import Store, config, link, run
 from core.trace import add_step, conversation, loads, new_trace, tool_calls, unpack
+from gate.rollout import pick
 from graders.base import grade_live
 from sdk.redact import Redactor
 
@@ -81,7 +82,8 @@ class Tracker:
             run_id = self._new(explicit, body, headers)
         row = self.store.get_run(run_id)
         cfg = self.store.get_config(row["config_id"])
-        state = RunState(cfg, key=run_id, live=True, mode=self._mode(cfg, body), **row["state"])
+        state = RunState(cfg, key=run_id, live=True, priority=headers.get("x-priority", "normal"),
+                         mode=self._mode(cfg, body), **row["state"])  # fmt: skip
         return run_id, state
 
     def _parent(self, messages: list[dict[str, Any]]) -> str | None:
@@ -110,7 +112,7 @@ class Tracker:
         # A task keeps the config it started with, so a release never breaks its cache half way.
         if parent:
             return self.store.start_run(task_id, self.store.get_run(parent)["config_id"], "live", parent=parent)
-        return self.store.start_run(task_id, self.store.registry()["active"] or PLAIN.config_id, "live")
+        return self.store.start_run(task_id, pick(self.store, task_id, self.store.registry()["active"]), "live")
 
     def _mode(self, cfg: Config, body: dict[str, Any]) -> str:
         if not cfg.changes_requests:

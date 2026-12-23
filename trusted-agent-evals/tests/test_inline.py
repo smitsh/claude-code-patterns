@@ -167,7 +167,8 @@ def test_outage_moves_calls_to_the_proven_backup(world, monkeypatch):
     world.p.transport.outages.clear()
     world.live(make_ticket(2))
     assert world.rows(step)[-1]["model"] == "large-model-b"  # still cooling down
-    world.engine.failover.cooldown = 0
+    f = world.engine.failover
+    f._state["large-model"].cooldown = f.return_step_s = 0
     world.live(make_ticket(4))
     assert world.rows(step)[-1]["model"] == "large-model"
     assert world.rows(incident)[0]["closed_at"]
@@ -177,11 +178,11 @@ def test_a_down_model_is_skipped_and_tried_once_per_cooldown(world, monkeypatch)
     prove(world, monkeypatch, "large-model-b")
     f = world.engine.failover
     for _ in range(3):
-        assert list(f.order("large-model")) == ["large-model", "large-model-b"]
+        assert f.order("large-model") == ["large-model", "large-model-b"]
         f.report("large-model", 503)
-    assert list(f.order("large-model")) == ["large-model-b"]
-    f.cooldown = 0
-    assert [list(f.order("large-model"))[0] for _ in range(2)] == ["large-model", "large-model-b"]
+    assert f.order("large-model") == ["large-model-b"]
+    f._state["large-model"].cooldown = 0
+    assert [next(f.calls("large-model")) for _ in range(2)] == ["large-model", "large-model-b"]
 
 
 def test_an_unproven_backup_gets_no_traffic(world):

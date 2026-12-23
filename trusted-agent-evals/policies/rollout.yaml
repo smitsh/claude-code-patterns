@@ -1,0 +1,7 @@
+# How an approved change goes live. Agree this with whoever owns the risk.
+stages: [0.05, 0.25, 0.5]  # shares of new tasks; after the last stage, all of them
+min_verified: 100
+min_hours: 24
+margin: 0.03
+alarm_confidence: 0.995
+min_alarm_tasks: 10
