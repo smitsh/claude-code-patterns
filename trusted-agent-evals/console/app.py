@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from connectors import sync as connectors
 from connectors.catalog import SPECS
 from connectors.sync import Connection
-from console import business, data, evidence
+from console import business, data, evidence, flow
 from console.sso import SESSION_S as SSO_SESSION_S
 from core.platform import Platform
 from core.store import Refused, audit, now, registry
@@ -284,6 +284,14 @@ def create_console(
     def overview(user: Annotated[User, may("overview")]):
         return data.overview(p)
 
+    @app.get("/api/feeds")
+    def feeds(user: Annotated[User, may("overview")]):
+        return flow.feeds(p)
+
+    @app.get("/api/changes")
+    def changes(user: Annotated[User, may("overview")]):
+        return flow.changes(p)
+
     @app.get("/api/models")
     def models(user: Annotated[User, may("overview")]):
         return data.models(p)
@@ -540,8 +548,8 @@ def create_console(
     # -- customer content ------------------------------------------------------------------
 
     @app.get("/api/traces")
-    def traces(user: Annotated[User, may("traces")], page: int = 0, only: str = "all"):
-        return data.traces(p, max(0, page), only)
+    def traces(user: Annotated[User, may("traces")], page: int = 0, only: str = "all", setup: str = ""):
+        return data.traces(p, max(0, page), only, setup)
 
     @app.get("/api/traces/{run_id}")
     def trace(run_id: str, user: Annotated[User, may("traces")]):

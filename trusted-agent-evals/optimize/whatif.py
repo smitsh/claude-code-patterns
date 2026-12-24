@@ -21,7 +21,7 @@ from core.context import tool_names
 from core.engine import Engine, RunState
 from core.platform import Platform
 from core.routing import pick_model
-from core.store import Refused, config, dataset, evaluation, report
+from core.store import Refused, config, dataset, evaluation, report, specialist
 from core.trace import as_agent_sent, loads, unpack
 from core.transport import Transport
 from gate.gate import Policy, compare
@@ -71,6 +71,7 @@ def _calls(trace: dict[str, Any]) -> Iterable[tuple[dict[str, Any], dict[str, An
 
 def options(p: Platform, traces: list[dict[str, Any]]) -> dict[str, Any]:
     """What there is to change: fields by size, steps, changing lines, models. Names and sizes only."""
+    own = {r["name"] for r in p.store.rows(sa.select(specialist.c.name))}  # made for certain steps, so not for others
     fields: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     steps: dict[str, int] = defaultdict(int)
     seen_results = set()
@@ -95,7 +96,7 @@ def options(p: Platform, traces: list[dict[str, Any]]) -> dict[str, Any]:
         ],
         "steps": [{"step_type": k, "calls_per_task": n / len(traces)} for k, n in steps.items()],
         "changing_text": patterns(p),
-        "models": [{"model": n, "size": m.size} for n, m in p.catalog.models.items() if m.approved_for_customer_data],
+        "models": [{"model": n, "size": m.size, "own": n in own} for n, m in p.catalog.models.items() if m.approved_for_customer_data],
     }  # fmt: skip
 
 

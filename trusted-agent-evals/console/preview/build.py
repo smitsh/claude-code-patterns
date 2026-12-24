@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import re
 import shutil
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -43,7 +42,11 @@ SCREENS = (
     "hints",
     "specialists",
     "moves",
+    "feeds",
+    "changes",
 )
+# The host page may ask for light or dark, whatever the system setting is.
+THEMES = '\n:root[data-theme="light"] { color-scheme: light; }\n:root[data-theme="dark"] { color-scheme: dark; }\n'
 KEY = ("drop", "move_changing_text", "fixed_order", "compact_after", "model", "small_steps")
 
 
@@ -78,12 +81,18 @@ def main(folder: Path, out: Path) -> None:
     # Actions that were waiting earlier, waiting once more.
     held = [h for h in got["holds"]["past"] if h["status"] in ("approved", "expired")][:3]
     got["holds"]["past"] = [h for h in got["holds"]["past"] if h not in held]
+    got["feeds"]["waiting"] = len(held)
+    got["today"] = [x for x in got["today"] if x["screen"] != "review"]
+    if held:
+        got["today"].insert(0, {"level": "urgent", "title": f"{len(held)} actions waiting for a person", "screen": "review",
+                                "detail": "The agent is on hold until someone decides.", "action": "Allow or refuse."})  # fmt: skip
     got["holds"]["waiting"] = [{**h, "status": "pending", "by": None} for h in held]
     revealed = {h["id"]: http.post(f"/api/holds/{h['id']}/reveal", json={}).json()["arguments"] for h in held}
     cited = {t["run_id"] for t in got["rubrics"]["tasks"].values()}
     first = {r["tasks"][got_t]["run_id"] for r in [got["rubrics"]] for x in r["rubrics"] for c in x["criteria"]
              for got_t in c["tasks"][:3] if got_t in r["tasks"]}  # fmt: skip
     wanted = list(rows) + [h["run_id"] for h in held if h["run_id"]] + sorted(cited & first)
+    wanted += [t["run_id"] for t in got["hints"]["tasks"] if t["run_id"]]
     traces = {r: read("traces/" + r) for r in dict.fromkeys(wanted)}
     draft = next((r for r in got["rubrics"]["rubrics"] if r["status"] == "draft"), None)
     if draft is None:
@@ -97,24 +106,19 @@ def main(folder: Path, out: Path) -> None:
     (out / "recorded.json").write_text(json.dumps(_short(record), ensure_ascii=False, separators=(",", ":")))
     page = (STATIC / "index.html").read_text().replace("/static/", "").replace("Agent console", "Agent console preview")
     about = ("Clickable preview of a console for AI agents, with simulated data. It shows cost savings, what-if analysis "
-             "of the context, own models, new models, leaving a provider, failover, releases, held actions, rules and traces.")  # fmt: skip
+             "of the context, one page per change from finding to live, own models, failover, held actions, rules and connections.")  # fmt: skip
     page = page.replace("</title>", f'</title>\n  <meta name="claude:search" content="{about}">')
     page = page.replace('<script type="module"', '<script src="mock.js"></script>\n  <script type="module"')
     (out / "index.html").write_text(page)
+    shutil.copy(STATIC / "ui.js", out / "ui.js")
     script = (STATIC / "app.js").read_text()
     banner = "Simulated models and made-up tasks. No figure here predicts what a real agent would save."
     assert banner in script
     (out / "app.js").write_text(script.replace(banner, "Preview with simulated data. " + banner[banner.index("No ") :]
                                                + " What you change here is undone when you reload."))  # fmt: skip
-    (out / "style.css").write_text(_themed((STATIC / "style.css").read_text()))
+    (out / "style.css").write_text((STATIC / "style.css").read_text() + THEMES)
     shutil.copy(Path(__file__).parent / "mock.js", out / "mock.js")
     print({f.name: f.stat().st_size for f in sorted(out.iterdir())})
-
-
-def _themed(css: str) -> str:
-    """The host page may ask for light or dark with data-theme, whatever the system setting is."""
-    light, dark = re.findall(r":root \{(.*?)\}", css, re.S)[:2]
-    return css + f'\n:root[data-theme="light"] {{{light}}}\n:root[data-theme="dark"] {{{dark}}}\n'
 
 
 def _short(x: Any) -> Any:

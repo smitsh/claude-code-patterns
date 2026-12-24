@@ -123,17 +123,19 @@ def _relax(path: Path) -> None:
 
 
 def seed(settings: Settings, processes: int = 4, scale: float = 1.0, say=print) -> None:
-    from console import business
+    from console import business, helpdesk_sim
     from gate.cli import save_report
     from gate.gate import approve, decide, freeze, load_policy
     from gateway.tracker import PLAIN
     from optimize.modelday import news
     from optimize.suggest import suggest, try_out
     from optimize.waste import analyse, traces_for
-    from replay.capture import add_outcomes, promote
+    from replay.capture import promote
     from replay.evaluate import evaluate
 
     p = Platform(settings)
+    desk = helpdesk_sim.open_desk(Path(settings.catalog).parent)
+    decision = p.adapter.domain.decision
     scenario, name = scenario_of(settings.domain), settings.domain
     if scale < 1:
         _relax(Path(settings.screen_policy))
@@ -144,7 +146,8 @@ def seed(settings: Settings, processes: int = 4, scale: float = 1.0, say=print) 
     say(f"1/6  {first_batch} cases go through the gateway, with the agent as it is")
     _live(settings, 0, first_batch, processes)
     _spread(p, 0, first_batch, 30, 8)
-    add_outcomes(p.store, p.adapter, (scenario.outcome_row(scenario.make(n)) for n in range(first_batch)), "demo")
+    helpdesk_sim.close_cases(desk, (scenario.outcome_row(scenario.make(n)) for n in range(first_batch)), decision)
+    helpdesk_sim.connect(p)
     promote(p.store, p.adapter, idle_s=0)
     freeze(p.store, f"{name}-test", name, "test", test)
     freeze(p.store, f"{name}-dev", name, "dev", dev)
@@ -190,8 +193,10 @@ def seed(settings: Settings, processes: int = 4, scale: float = 1.0, say=print) 
     _spread(p, down, 25, 3.02, 3.0)
     begin = now() - timedelta(days=3.02)
     p.store.write(incident.update().values(opened_at=begin, closed_at=begin + timedelta(minutes=29)))
-    known = (n for n in range(first_batch, down + 25) if n % 5)  # some outcomes are always still to come
-    add_outcomes(p.store, p.adapter, (scenario.outcome_row(scenario.make(n)) for n in known), "demo")
+    late = range(first_batch, down + 25)  # some outcomes are always still to come
+    helpdesk_sim.close_cases(desk, (scenario.outcome_row(scenario.make(n)) for n in late if n % 5), decision)
+    helpdesk_sim.complain(desk, [scenario.case_id(n) for n in late if n % 5 == 0][:6])
+    helpdesk_sim.connect(p)
     # Invented figures, so that the business screens have something to work with.
     business.save(p, business.Inputs(hourly_cost=40, minutes_per_case=9, minutes_per_review=2, minutes_per_rework=15,
                                      cost_per_severe_error=150, cases_per_month=50_000, fee_per_month=2_000,
@@ -335,9 +340,11 @@ def make_settings(folder: Path, domain: str = "demo") -> tuple[Settings, dict[st
 
 
 def build(settings: Settings, tokens: dict[str, str], url: str):
+    from console import helpdesk_sim
     from console.app import _digest, create_console
     from gateway import keeper
 
+    helpdesk_sim.open_desk(Path(settings.catalog).parent)
     p = Platform(settings)
     gateway, engine, *_ = p.gateway()
     keeper.start(p, engine)

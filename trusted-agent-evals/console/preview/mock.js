@@ -19,7 +19,8 @@
     if (name === "signin") return { sso: false };
     if (name.startsWith("modelday/")) return data.cases[name.split("/")[1]] || [];
     if (name === "traces") {
-      const rows = got.traces.rows.filter(only[new URLSearchParams(query).get("only")] || only.all);
+      const q = new URLSearchParams(query), setup = q.get("setup");
+      const rows = got.traces.rows.filter(only[q.get("only")] || only.all).filter((r) => !setup || r.config === setup);
       return { rows, more: false };
     }
     if (name.startsWith("traces/")) {
@@ -42,24 +43,33 @@
       const x = got.holds.waiting.find((h) => h.id === id);
       if (what === "reveal") { log("revealed arguments", id); return { arguments: data.revealed[id] || x.arguments }; }
       got.holds.waiting = got.holds.waiting.filter((h) => h !== x);
+      const left = got.feeds.waiting = got.holds.waiting.length;
+      got.today = got.today.filter((t) => t.screen !== "review" || left).map((t) => (t.screen === "review" ? { ...t, title: `${left} action${left > 1 ? "s" : ""} waiting for a person` } : t));
       got.holds.past.unshift({ ...x, status: body.approve ? "approved" : "rejected", by: `Demo ${role}` });
       log(body.approve ? "allowed action" : "refused action", id); return {};
     }
     if (name === "releases") {
-      const d = got.releases.decisions.find((x) => x.id === id);
-      const asked = [...got.modelday.days, ...got.moves.moves, ...got.specialists.models].filter((x) => x.evidence === id);
-      for (const x of asked) x.approved_by = `Demo ${role}`;
-      if (!d) { if (asked.length) { log("approved release", id); return {}; } throw new No(404, "Not in this preview."); }
-      for (const x of got.releases.decisions) x.live = x === d;
-      got.releases.previous = got.releases.active; got.releases.active = d.config; d.approved_by = `Demo ${role}`;
-      log("approved release", `${id} (${d.config})`); return {};
+      const c = got.changes, x = c.changes.find((y) => y.id === id);
+      if (c.changes.some((y) => y.stage === "rollout")) throw new No(409, "another change is still rolling out");
+      Object.assign(x, { stage: "rollout", approved_by: `Demo ${role}` });
+      x.rollout = { decision: id, config: x.setup, control: c.active || "as-is", status: "running", share: c.stages[0], approved_by: x.approved_by, numbers: null,
+        events: [{ at: new Date().toISOString(), what: `started with ${c.stages[0] * 100}% of new tasks` }] };
+      got.today = got.today.filter((t) => t.change !== id);
+      log("approved release", `${id} (${x.setup})`); return {};
     }
     if (path === "rollback") {
-      got.releases.active = got.releases.previous; got.releases.previous = null;
-      for (const x of got.releases.decisions) x.live = x.config === got.releases.active;
-      log("rolled back", got.releases.active || "as-is"); return {};
+      const c = got.changes, now = new Date().toISOString(), on = c.changes.find((y) => y.stage === "rollout"), live = c.changes.find((y) => y.stage === "live");
+      if (on) { on.stage = "stepped_back"; on.rollout.status = "stopped"; on.rollout.events.push({ at: now, what: "stopped by a person" }); }
+      else if (live) { live.stage = "replaced"; c.active = null; for (const y of c.changes) if (y.stage === "ready") y.stage = "outdated"; }
+      log("rolled back", c.active || "as-is"); return {};
     }
-    if (path === "passthrough") { got.releases.passthrough = body.on; log(body.on ? "passthrough on" : "passthrough off"); return {}; }
+    if (path === "passthrough") { got.changes.passthrough = body.on; log(body.on ? "passthrough on" : "passthrough off"); return {}; }
+    if (name === "hints") {
+      got.hints.tasks = got.hints.tasks.filter((t) => t.task_id !== id); got.feeds.flagged = got.hints.tasks.length; got.feeds.verified += 1;
+      const people = got.feeds.feeds.outcomes.find((x) => x.name === "People in Review");
+      if (people) people.tasks += 1; else got.feeds.feeds.outcomes.push({ name: "People in Review", system: null, connected: false, last: null, error: null, tasks: 1 });
+      log("verified outcome", id); return {};
+    }
     if (path === "demo/outage") {
       const r = got.reliability, now = new Date().toISOString();
       r.outages = r.outages.filter((x) => x !== body.provider).concat(body.down ? [body.provider] : []);
@@ -79,7 +89,7 @@
     }
     if (name === "alerts") { got.today = got.today.filter((x) => x.alert_id !== id); log("dealt with alert", id); return {}; }
     if (path === "specialists/offers") return data.offers[[...body.steps].sort().join("|")] || [];
-    if (["specialists", "moves", "connectors", "edges", "rulebook", "business", "hints", "modelday", "demo"].includes(name)) throw new No(409, "This step needs the full version, because this preview has no server. What you see here comes from real runs of the simulated agent.");
+    if (["specialists", "moves", "connectors", "edges", "rulebook", "business", "modelday", "demo"].includes(name)) throw new No(409, "This step needs the full version, because this preview has no server. What you see here comes from real runs of the simulated agent.");
     if (path === "whatif/test") throw new No(409, "Replays need the full version, because this preview has no server. The results below are from real runs of the simulated agent.");
     if (path === "rubrics") {
       const made = { ...copy(data.draft), rubric_id: "draft" + got.rubrics.rubrics.length, at: new Date().toISOString(), created_by: `Demo ${role}` };

@@ -112,7 +112,7 @@ def overview(p: Platform) -> dict[str, Any]:
         "proven": proven, "saving": saving, "monthly_tasks": monthly,
         "ungraded": all_rows["tasks"] - all_rows["graded"],
         "actions": actions, "failover": moved,
-        "to_approve": sum(x["result"] == "ship" and not x["approved_by"] and not x["backup_for"]
+        "to_approve": sum(x["result"] == "ship" and not x["approved_by"] and not x["config"].startswith("backup-")
                           for x in releases(p)["decisions"]),
         "open_incidents": len(p.store.rows(sa.select(incident.c.id).where(incident.c.closed_at.is_(None)))),
     }  # fmt: skip
@@ -232,13 +232,20 @@ def rulebooks(p: Platform) -> dict[str, Any]:
             "past": rulebook.backtest(p, b["rules"]) if b["status"] != "replaced" else None})  # fmt: skip
     judges = [g for g in p.adapter.graders() if g.name == "judge"]
     return {"books": out, "judge": bool(judges) and judges[0].accepted(),
-            "models": [n for n, m in p.catalog.models.items() if m.approved_for_customer_data]}  # fmt: skip
+            "models": _writers(p)}  # fmt: skip
+
+
+def _writers(p: Platform) -> list[str]:
+    """Models that may read past work and draft rules. Small ones come last."""
+    return sorted((n for n, m in p.catalog.models.items() if m.approved_for_customer_data),
+                  key=lambda n: p.catalog.models[n].size == "small")  # fmt: skip
 
 
 def rollouts(p: Platform) -> dict[str, Any]:
     policy = rollout_steps.load(p.settings.rollout_policy)
     rows = p.store.rows(sa.select(rollout).order_by(rollout.c.started_at.desc()).limit(10))
-    out = [{"id": r["rollout_id"], "config": r["config_id"], "control": r["control"], "status": r["status"],
+    out = [{"id": r["rollout_id"], "decision": r["decision_id"], "started_at": _utc(r["started_at"]),
+            "ended_at": _utc(r["ended_at"]), "config": r["config_id"], "control": r["control"], "status": r["status"],
             "share": r["share"], "approved_by": r["approved_by"], "events": r["record"],
             "numbers": rollout_steps.numbers(p.store, r, policy) if r["status"] == "running" else None} for r in rows]  # fmt: skip
     return {"rollouts": out, "stages": [*policy.stages, 1.0]}
@@ -263,7 +270,7 @@ def releases(p: Platform) -> dict[str, Any]:
             **rollouts(p)}  # fmt: skip
 
 
-def traces(p: Platform, page: int, only: str) -> dict[str, Any]:
+def traces(p: Platform, page: int, only: str, setup: str = "") -> dict[str, Any]:
     q = sa.select(run, task.c.external_id, task.c.agent_id).join(task, task.c.task_id == run.c.task_id).where(_live(p))
     filters = {
         "failed": run.c.passed.is_(False),
@@ -273,6 +280,8 @@ def traces(p: Platform, page: int, only: str) -> dict[str, Any]:
     }
     if only in filters:
         q = q.where(filters[only])
+    if setup:
+        q = q.where(run.c.config_id == setup)
     rows = p.store.rows(q.order_by(run.c.started_at.desc()).limit(PAGE + 1).offset(page * PAGE))
     ids = [r["run_id"] for r in rows[:PAGE]]
     calls = {
@@ -429,7 +438,7 @@ def rubrics(p: Platform) -> dict[str, Any]:
             "approved_by")  # fmt: skip
     in_use = rubric.current(p)
     return {
-        "models": [n for n, m in p.catalog.models.items() if m.approved_for_customer_data],
+        "models": _writers(p),
         "judge": bool(judges) and judges[0].accepted(), "judge_set": bool(p.settings.judge_model), "tasks": names,
         "rubrics": [{**{k: r[k] for k in keys}, "read": len(r["read_tasks"]), "at": _utc(r["created_at"]),
                      "in_use": bool(in_use) and in_use["rubric_id"] == r["rubric_id"]} for r in found],

@@ -123,3 +123,24 @@ def test_tasks_under_way_keep_their_side(world, passed):
     assert [r["config_id"] for r in world.store.rows(q)] == ["new"] and len(seen) > 3
     world.store.write(registry.update().values(active=None))
     assert PLAIN.config_id == ro.pick(world.store, "x", None)
+
+
+def test_the_console_tells_one_story_about_the_change(world, passed):
+    """Ready, then rolling out, then live, then replaced: always the same entry."""
+    from console.flow import changes
+
+    def stage():
+        [x] = changes(world.p)["changes"]
+        assert x["id"] == passed and x["against"] == "as-is" and x["title"]
+        return x["stage"]
+
+    assert stage() == "ready"
+    ro.start(world.store, passed, "Ana", FAST)
+    assert stage() == "rollout"
+    traffic(world, 400, seed=1)
+    ro.tick(world.store, FAST)
+    traffic(world, 200, seed=2)
+    ro.tick(world.store, FAST)
+    assert stage() == "live"
+    rollback(world.store)
+    assert stage() == "replaced"

@@ -85,3 +85,10 @@ def send(agent: str, alerts: list[Any], numbers: dict[str, float], http: httpx.C
             log.warning("could not send to %s: %s", make.__name__.strip("_"), type(e).__name__)
             failed.append(make.__name__.strip("_"))
     return failed
+
+
+def outlets() -> list[str]:
+    """The tools that alerts go to at present."""
+    names = {"DATADOG_API_KEY": "Datadog", "SPLUNK_HEC_TOKEN": "Splunk", "NEW_RELIC_LICENSE_KEY": "New Relic",
+             "PAGERDUTY_ROUTING_KEY": "PagerDuty", "ALERT_WEBHOOK": "Slack"}  # fmt: skip
+    return [names[k] for k in TARGETS if _env(k)]

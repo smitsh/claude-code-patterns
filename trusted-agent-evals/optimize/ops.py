@@ -390,7 +390,7 @@ def today(p: Platform) -> list[dict[str, Any]]:
     week = now() - timedelta(days=7)
     for r in p.store.rows(sa.select(rollout).where(rollout.c.status == "reverted", rollout.c.ended_at >= week)):
         add("soon", f"{r['config_id']} was stepped back automatically", r["record"][-1]["what"], "Find out why before trying again.",
-            "releases")  # fmt: skip
+            "releases", change=r["decision_id"])  # fmt: skip
     for d in p.store.rows(
         sa.select(model_day).where(model_day.c.domain == p.adapter.name, model_day.c.status == "done")
     ):
@@ -399,7 +399,7 @@ def today(p: Platform) -> list[dict[str, Any]]:
             gone = d["record"].get("leaving")
             add("info", f"You can leave {gone}" if gone else f"{d['model']} passed on your past work",
                 f"{d['model']} held up on all of its steps." if gone else "It could take over part of the agent's steps.",
-                "Read the verdict.", "moves" if gone else "modelday")  # fmt: skip
+                "Read the verdict.", "moves" if gone else "modelday", change=d["record"]["evidence"])  # fmt: skip
     for d in p.store.rows(
         sa.select(specialist).where(
             specialist.c.domain == p.adapter.name, specialist.c.status.in_(("done", "exported"))
@@ -412,16 +412,17 @@ def today(p: Platform) -> list[dict[str, Any]]:
                 "Its examples are ready.",
                 "Train it, then register it.",
                 "own",
+                change=d["id"],
             )
         elif d["record"].get("verdict") == "switch" and _undecided(p, d["record"]["evidence"]):
             add("info", f"{d['name']} is ready to take over {', '.join(d['steps'])}", "It passed on work it never saw.",
-                "Read the verdict.", "own")  # fmt: skip
+                "Read the verdict.", "own", change=d["record"]["evidence"])  # fmt: skip
     from optimize import autofix
 
     fix = autofix.last(p)
     if fix and fix.get("result") == "ship" and _undecided(p, fix["decision"]):
         add("info", "A tested fix waits for approval", f"{fix['because']} The best fix makes tasks {fix['cut']:.0%} cheaper on past work.",
-            "Read the results and approve.", "releases")  # fmt: skip
+            "Read the results and approve.", "releases", change=fix["decision"])  # fmt: skip
     drafts = p.store.rows(
         sa.select(rulebook.c.book_id).where(rulebook.c.domain == p.adapter.name, rulebook.c.status == "draft")
     )

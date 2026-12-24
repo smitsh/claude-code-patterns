@@ -18,27 +18,19 @@ agenteval demo --quick     # about half a minute; leave out --quick for the full
 Open the printed address and sign in with one of the printed tokens. Tickets keep arriving. Under **Review** you can
 allow or refuse an action while the agent waits. Under **Reliability** you can take a provider down.
 
+Everything follows one path: your systems say what was right, tasks are checked against that, people settle what is
+unclear, and changes are tested on that past work before they go live. Each screen links to the step before and after it.
+
 | Screen | What it answers |
 |---|---|
-| Today | What needs a person right now? |
-| Business results | What does a solved case cost with people's time included, and does the platform pay for itself? |
-| Overview | What do the agents cost, what has been saved, and is quality holding? |
-| Savings | Where is money wasted, and which fixes held up when tested? |
-| What if | What would another context setup cost, and does it still give right answers? |
-| Own models | Which narrow steps could a small model of your own do, and did it hold up? |
-| New models | A model appeared or a price changed: is it worth switching, on our own past work? |
-| Models | Which model should each step use, and on what evidence? |
-| Vendors | Could we leave a provider? Does a vendor's agent meet the agreed terms? |
+| Home | What needs a person now, what was saved, and does the platform pay for itself? |
+| Review | Which actions wait for a person, and which tasks do your other systems flag? |
+| Tasks | What exactly did the agent do, on which setup, and was it right? |
+| Changes | Where is money wasted, and what would cut it? Try an idea, train a small model of your own, or compare models and providers. Every change has one page, from finding to live. |
+| Rules | What does the written policy forbid, how does the agent handle rare cases, and what does the AI judge follow? |
 | Reliability | What happens when a provider fails, and did quality hold? |
-| Releases | What was tested, what passed, who approved it? |
-| Review | Which actions wait for a person? |
-| Worth a look | Which tasks do support, sales or monitoring systems flag? |
-| Rulebook | What does our written policy forbid, and what would those rules have stopped? |
-| Invented cases | What happens in rare cases that have not come up yet? |
-| Rubrics | Which rules does the AI judge follow, and which past work do they come from? |
-| Connections | Which other systems supply outcomes, hints, policies and traces? |
-| Evidence | What can we hand to an auditor? |
-| Traces, Audit log | What exactly happened, and who looked at it? |
+| Connections | What does each of your systems bring in, and where is it used? |
+| Records | Who did what, and what can we hand to an auditor? |
 
 ## Connect an existing agent
 
@@ -126,7 +118,7 @@ The terms are fixed when the test is asked for. If the test set is too small to 
 
 ### Models of your own, at a neocloud
 
-Under **Own models**, or with `agenteval specialist`: pick narrow steps that are answered alike, export their verified and
+Under **Changes**, Train your own model, or with `agenteval specialist`: pick narrow steps that are answered alike, export their verified and
 redacted examples, train a small open model at a cloud listed in `NEOCLOUDS`, prove it on tasks it never saw, and move over
 gradually with today's model as backup. The screen compares prices per token with dedicated GPUs, and works out how many
 GPUs your daily pattern needs. Clouds with OpenAI-style file and fine-tuning endpoints are driven directly; for others, set
@@ -143,7 +135,7 @@ real providers' caches are less predictable, so the screen shows how well the me
 
 ### Rubrics from past work
 
-`agenteval rubric draft --model MODEL --by NAME`, or the Rubrics screen, drafts grading rules from redacted finished
+`agenteval rubric draft --model MODEL --by NAME`, or **Rules**, AI judge, drafts grading rules from redacted finished
 tasks. It reads cases first where a person overruled the agent. Each rule cites the tasks behind it, and rules with
 too little support are set aside for a person to judge. Then:
 
