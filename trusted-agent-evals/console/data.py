@@ -19,7 +19,7 @@ from core.trace import conversation
 from gate import rollout as rollout_steps
 from gate.gate import load_policy
 from graders import rubric, rulebook
-from optimize import modelday, whatif
+from optimize import modelday, whatif, worth
 from optimize.models import advise
 from sdk.redact import Redactor
 
@@ -390,7 +390,7 @@ def whatif_test(p: Platform, change: whatif.Change) -> dict[str, Any]:
 
 def model_day(p: Platform) -> dict[str, Any]:
     p.reload_catalog()
-    monthly = overview(p)["monthly_tasks"]
+    monthly = worth.monthly_cases(p)
     active = p.store.registry()["active"] or "as-is"
     out = []
     for d in modelday.listing(p):

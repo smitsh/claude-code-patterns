@@ -97,6 +97,15 @@
     throw new No(404, "Not in this preview.");
   }
 
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest('a[href^="/api/"]');
+    if (!a) return;
+    e.preventDefault();
+    const note = document.createElement("p");
+    note.textContent = "Downloads need the full version, because this preview has no server.";
+    document.querySelector("main .card").append(note);
+  }, true);
+
   window.fetch = async (url, options = {}) => {
     try {
       await ready;

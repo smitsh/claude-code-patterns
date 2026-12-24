@@ -42,7 +42,15 @@ def live(world, case, edit=lambda text: text):
 def test_the_whole_way(place):
     world, sc = place, place.sc
     world.guards._hold = lambda *a: None  # a person agrees to everything that is held
-    cases = [sc.make(n) for n in range(44)]
+
+    # The split is random. Enough cases have to depend on the rule that is deleted below, or the test set may hold none.
+    def depends(c):
+        return sc.right_without(c, sc.harmful) == sc.otherwise and c["outcome"]["decision"] != sc.otherwise
+
+    many = [sc.make(n) for n in range(600)]
+    cases = [c for c in many if depends(c)][:12]
+    cases += [c for c in many if not depends(c)][: 44 - len(cases)]
+    assert sum(map(depends, cases)) == 12
     for c in cases:
         assert live(world, c)[0] == c["outcome"]["decision"]
     add_outcomes(world.store, world.adapter, (sc.outcome_row(c) for c in cases), "t")

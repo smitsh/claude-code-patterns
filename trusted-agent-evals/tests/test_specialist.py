@@ -14,7 +14,7 @@ from console import business
 from core.store import Refused, incident, run, specialist, step, task
 from gate import rollout
 from gate.gate import approve, freeze
-from optimize import modelday
+from optimize import capacity, modelday
 from optimize import specialist as own
 from replay.capture import add_outcomes, promote
 
@@ -71,9 +71,9 @@ def test_steps_are_measured(ready):
     )
     assert sum(s["share"] for s in found.values()) == pytest.approx(1)
     [offer] = own.offers(ready.p, LOOKUPS)
-    assert offer["per_token"] < offer["now"] and offer["dedicated"] == 1800
+    assert offer["per_token"] < offer["now"] and offer["dedicated"] == 2.5 * capacity.HOURS
     even = offer["break_even_calls_per_day"]
-    assert even / offer["calls_per_day"] * offer["per_token"] == pytest.approx(1800)
+    assert even / offer["calls_per_day"] * offer["per_token"] == pytest.approx(2.5 * capacity.HOURS)
 
 
 def test_examples_are_verified_redacted_and_never_from_the_exam(ready):

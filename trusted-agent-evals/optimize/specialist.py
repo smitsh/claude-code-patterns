@@ -254,12 +254,12 @@ def examples(p: Platform, chosen: list[str]) -> tuple[list[dict[str, Any]], list
 
 
 def as_files(p: Platform, rows: list[dict[str, Any]]) -> tuple[bytes, bytes]:
-    """(training, validation). A task is in one of them only."""
+    """(training, validation). A task is in one of them only; a tenth of them, and at least one, is for validation."""
+    tasks = sorted({x["task"] for x in rows}, key=lambda t: p.store.cipher.mac("fold:" + t))
+    held = set(tasks[: max(1, len(tasks) // 10)]) if len(tasks) > 1 else set()
     parts: tuple[list[str], list[str]] = ([], [])
     for x in rows:
-        parts[int(p.store.cipher.mac("fold:" + x["task"]), 16) % 10 == 0].append(
-            json.dumps(x["row"], ensure_ascii=False)
-        )
+        parts[x["task"] in held].append(json.dumps(x["row"], ensure_ascii=False))
     return tuple(("\n".join(part) + "\n").encode() if part else b"" for part in parts)  # type: ignore[return-value]
 
 

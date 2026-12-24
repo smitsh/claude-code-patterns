@@ -97,7 +97,7 @@ def main(folder: Path, out: Path) -> None:
     (out / "recorded.json").write_text(json.dumps(_short(record), ensure_ascii=False, separators=(",", ":")))
     page = (STATIC / "index.html").read_text().replace("/static/", "").replace("Agent console", "Agent console preview")
     about = ("Clickable preview of a console for AI agents, with simulated data. It shows cost savings, what-if analysis "
-             "of the context, model choice, failover, releases, held actions, rubrics and traces.")  # fmt: skip
+             "of the context, own models, new models, leaving a provider, failover, releases, held actions, rules and traces.")  # fmt: skip
     page = page.replace("</title>", f'</title>\n  <meta name="claude:search" content="{about}">')
     page = page.replace('<script type="module"', '<script src="mock.js"></script>\n  <script type="module"')
     (out / "index.html").write_text(page)
