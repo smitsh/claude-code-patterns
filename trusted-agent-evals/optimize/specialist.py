@@ -187,7 +187,7 @@ def offers(p: Platform, chosen: list[str]) -> list[dict[str, Any]]:
     for name, c in clouds(p).items():
         for base, m in c.base_models.items():
             per_token = m.prices.cost(tokens[0], 0, tokens[1]) * 30 if m.prices else None
-            gpu = m.usd_per_hour * 24 * 30 if m.usd_per_hour else None
+            gpu = m.usd_per_hour * capacity.HOURS if m.usd_per_hour else None
             gpus = (
                 m.usd_per_hour
                 and m.gpu_tokens_per_s

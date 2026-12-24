@@ -16,6 +16,8 @@
       if (!role) throw new No(400, "In this preview the token is the name of a role: executive, reviewer, approver or admin.");
       return { name: `Demo ${role}`, role, may: roles[role], agent: "demo", simulated: true, demo: true };
     }
+    if (name === "signin") return { sso: false };
+    if (name.startsWith("modelday/")) return data.cases[name.split("/")[1]] || [];
     if (name === "traces") {
       const rows = got.traces.rows.filter(only[new URLSearchParams(query).get("only")] || only.all);
       return { rows, more: false };
@@ -45,6 +47,9 @@
     }
     if (name === "releases") {
       const d = got.releases.decisions.find((x) => x.id === id);
+      const asked = [...got.modelday.days, ...got.moves.moves, ...got.specialists.models].filter((x) => x.evidence === id);
+      for (const x of asked) x.approved_by = `Demo ${role}`;
+      if (!d) { if (asked.length) { log("approved release", id); return {}; } throw new No(404, "Not in this preview."); }
       for (const x of got.releases.decisions) x.live = x === d;
       got.releases.previous = got.releases.active; got.releases.active = d.config; d.approved_by = `Demo ${role}`;
       log("approved release", `${id} (${d.config})`); return {};
@@ -72,6 +77,9 @@
       if (!found) throw new No(409, "This preview has no estimate for that combination. Choose either one model for every step, or some steps on the small model.");
       return found;
     }
+    if (name === "alerts") { got.today = got.today.filter((x) => x.alert_id !== id); log("dealt with alert", id); return {}; }
+    if (path === "specialists/offers") return data.offers[[...body.steps].sort().join("|")] || [];
+    if (["specialists", "moves", "connectors", "edges", "rulebook", "business", "hints", "modelday", "demo"].includes(name)) throw new No(409, "This step needs the full version, because this preview has no server. What you see here comes from real runs of the simulated agent.");
     if (path === "whatif/test") throw new No(409, "Replays need the full version, because this preview has no server. The results below are from real runs of the simulated agent.");
     if (path === "rubrics") {
       const made = { ...copy(data.draft), rubric_id: "draft" + got.rubrics.rubrics.length, at: new Date().toISOString(), created_by: `Demo ${role}` };

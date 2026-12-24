@@ -155,7 +155,7 @@ const screens = {
     const items = await api("today");
     const tone = { urgent: ["bad", "Now"], soon: ["wait", "Soon"], info: ["good", "When you like"] };
     return [heading("Today", "Everything that needs a person, and nothing else. An item disappears once its cause is gone."),
-      items.length ? items.map((x) => card(x.title, null, h("p", {}, mark(...tone[x.level]), " ", x.detail), h("p", {}, h("strong", {}, "What to do: "), x.action),
+      items.length ? items.map((x) => card(x.title, null, h("p", {}, mark(...tone[x.level])), h("p", {}, x.detail), h("p", {}, h("strong", {}, "What to do: "), x.action),
         h("div", { class: "row" }, x.screen && allowed(x.screen) && h("a", { href: "#" + x.screen }, `Open ${screens[x.screen].name}`), x.since && h("span", { class: "small muted" }, `Since ${when(x.since)}`),
           x.alert_id && me.may.includes("review") && button("I've dealt with it", async () => { await api(`alerts/${x.alert_id}/seen`, {}); await render(); })))) : card(null, null, h("p", {}, mark("good", "Nothing needs you right now")))];
   } },
@@ -349,7 +349,7 @@ const screens = {
       const where = h("select", { "aria-label": "Neocloud" }, names.map(([c, b], n) => h("option", { value: n }, `${b} at ${c}`)));
       const scale = (o) => (o.cases_per_month ? r.cases_per_month / o.cases_per_month : 1);
       box.replaceChildren(h("h3", {}, "What these steps cost"), table([["At", (o) => h("div", {}, o.cloud, h("div", { class: "small muted" }, o.base))], ["Today, a month", (o) => money(o.now * scale(o)), true], ["There, per token", (o) => (o.per_token === null ? none : money(o.per_token * scale(o))), true],
-        ["There, dedicated GPU", (o) => (o.dedicated === null ? none : money(o.dedicated)), true], ["A GPU is cheaper from", (o) => (o.break_even_calls_per_day === null ? none : `${count(o.break_even_calls_per_day)} calls a day`), true]], offers, "No neocloud is set up. List one in NEOCLOUDS."),
+        ["There, one GPU", (o) => (o.dedicated === null ? none : money(o.dedicated)), true], ["A GPU is cheaper from", (o) => (o.break_even_calls_per_day === null ? none : `${count(o.break_even_calls_per_day)} calls a day`), true]], offers, "No neocloud is set up. List one in NEOCLOUDS."),
         ...offers.filter((o) => o.gpus).map((o) => h("p", {}, h("strong", {}, `${o.base} at ${o.cloud}: `), `${plural(o.gpus.gpus, "GPU")} would carry the busiest minutes alone, ${share(o.gpus.used, 0)} used on average, for ${money(o.gpus.gpu_cost)} a month. `,
           o.gpus.mix && (o.gpus.mix.gpus ? `Cheapest: ${plural(o.gpus.mix.gpus, "GPU")}, with ${share(o.gpus.mix.per_token_calls)} of calls paid per token, for ${money(o.gpus.mix.cost)}.` : `Cheapest: no GPU of your own, all paid per token, for ${money(o.gpus.mix.cost)}.`))),
         h("p", { class: "small muted" }, `At ${count(r.cases_per_month)} cases a month. Token prices only; the replays measure the real difference.`),
@@ -524,7 +524,7 @@ const screens = {
       const save = () => api("rulebook/" + b.book_id, { rules: rules.map(({ exact, stops, ...x }) => x) });
       const drawRules = () => list.replaceChildren(...rules.map((x, i) => { const s = b.past && b.past.rules[x.id]; return h("li", {},
         open ? h("textarea", { "aria-label": `Rule ${i + 1}`, rows: 2, oninput: (e) => { x.text = e.target.value; } }, x.text) : h("p", {}, x.text),
-        h("p", { class: "small" }, x.exact ? mark("good", "Checked exactly") : mark("wait", "Left to the AI judge"), x.exact ? ` When ${x.when.map(says).join(" and ")}, the answer must be ${x.expect.join(" or ")}.` : ` Because ${x.note}.`),
+        h("p", { class: "small" }, x.exact ? mark("good", "Checked exactly.") : mark("wait", "Left to the AI judge,"), x.exact ? ` When ${x.when.map(says).join(" and ")}, the answer must be ${x.expect.join(" or ")}.` : ` because ${x.note}.`),
         x.exact && s && h("p", { class: "small" }, `In ${count(b.past.tasks)} finished tasks it applied to ${count(s.applies)}. People decided as it says in ${count(s.agrees)}`, s.settled_earlier ? `, and an earlier rule settled ${count(s.settled_earlier)}` : "", s.unknown ? `; ${count(s.unknown)} lacked the facts` : "", ". ",
           s.against > 0 && h("span", {}, mark("bad", `${plural(s.against, "past decision")} went against it:`), " ", s.otherwise.slice(0, 5).map((o) => [o.run_id ? h("a", { href: "#traces/" + o.run_id }, o.task) : o.task, ` (${o.verified}) `]))),
         h("div", { class: "row small" }, open ? h("label", {}, "Owner ", h("input", { type: "text", value: x.owner, oninput: (e) => { x.owner = e.target.value; } })) : h("span", { class: "muted" }, `Owner: ${x.owner}`),
@@ -541,7 +541,7 @@ const screens = {
         h("details", {}, h("summary", {}, "The policy as given"), h("pre", {}, b.policy)),
         open && h("div", { class: "row" }, button("Save", async () => { await save(); await render(); }),
           can && button("Approve", async () => { if (await agree("Put this rulebook to work? Its guards act on live tasks within seconds. Your name is recorded.", "Approve")) { await save(); await api(`rulebook/${b.book_id}/approve`, {}); await render(); } }, { class: "main" })),
-        b.status === "approved" && h("p", { class: "small" }, r.judge ? mark("good", "The judge agrees with your experts on this rulebook") : mark("wait", "The AI judge isn't grading with it yet"), !r.judge && ` Exact rules work already. The judge must first agree with two experts on at least 100 answers: agenteval rubric labels ${b.book_id} --out labels.jsonl`));
+        b.status === "approved" && h("p", { class: "small" }, r.judge ? mark("good", "The judge agrees with your experts on this rulebook") : mark("wait", "The AI judge isn't grading with it yet."), !r.judge && ` Exact rules work already. The judge must first agree with two experts on at least 100 answers: agenteval rubric labels ${b.book_id} --out labels.jsonl`));
     };
     return [heading("Rulebook", "Your policy in your own words, put to work: exact rules stop wrong actions and check every answer, and the rest guide the AI judge. Nothing counts until a person approves it."),
       card("Start from a policy", "The text goes to the model you choose, with the names of the fields your tools return. Each rule is tried on past work before anyone approves it.", h("div", { class: "form" }, h("label", { for: "b-text" }, "Policy"), text, h("div", { class: "row" }, h("label", { for: "b-file" }, "Or a text file"), file, papers.map((x) => button(`Read it from ${x.connection.name}`, async () => { text.value = (await api(`connectors/${x.connection.name}/read`, {})).text; }))), h("div", { class: "row" }, h("label", { for: "b-owner" }, "Owner of these rules"), owner, h("label", { for: "b-model" }, "Model"), model,

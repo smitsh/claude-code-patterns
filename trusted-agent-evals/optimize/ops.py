@@ -396,8 +396,10 @@ def today(p: Platform) -> list[dict[str, Any]]:
     ):
         if d["record"].get("verdict") == "switch" and p.store.one(sa.select(rollout.c.rollout_id).where(
                 rollout.c.decision_id == d["record"]["evidence"])) is None:  # fmt: skip
-            add("info", f"{d['model']} passed on your past work", "It could take over part of the agent's steps.", "Read the verdict.",
-                "modelday")  # fmt: skip
+            gone = d["record"].get("leaving")
+            add("info", f"You can leave {gone}" if gone else f"{d['model']} passed on your past work",
+                f"{d['model']} held up on all of its steps." if gone else "It could take over part of the agent's steps.",
+                "Read the verdict.", "moves" if gone else "modelday")  # fmt: skip
     for d in p.store.rows(
         sa.select(specialist).where(
             specialist.c.domain == p.adapter.name, specialist.c.status.in_(("done", "exported"))

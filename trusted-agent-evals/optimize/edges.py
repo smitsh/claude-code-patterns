@@ -71,6 +71,8 @@ def _ideas(rules: list[Rule]):
                 continue
             unit = 1 if isinstance(c.value, int) else 0.01
             for shift, words in ((-unit, "just under"), (0, "exactly"), (unit, "just over")):
+                if c.value >= 0 > c.value + shift:
+                    continue  # amounts and counts that are never negative
                 yield f"{c.fact} is {words} {c.value:,}", {c.fact: c.value + shift}
     for i, a in enumerate(rules):
         for b in rules[i + 1 :]:

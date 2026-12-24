@@ -23,7 +23,27 @@ from core.store import Refused
 from optimize import whatif
 
 TASKS = 20  # read for each estimate, to keep the build short
-SCREENS = ("modelday", "overview", "waste", "models", "reliability", "releases", "holds", "audit", "whatif", "rubrics")
+SCREENS = (
+    "modelday",
+    "overview",
+    "waste",
+    "models",
+    "reliability",
+    "releases",
+    "holds",
+    "audit",
+    "whatif",
+    "rubrics",
+    "today",
+    "business",
+    "worth",
+    "edges",
+    "rulebook",
+    "connectors",
+    "hints",
+    "specialists",
+    "moves",
+)
 KEY = ("drop", "move_changing_text", "fixed_order", "compact_after", "model", "small_steps")
 
 
@@ -43,6 +63,10 @@ def main(folder: Path, out: Path) -> None:
 
     got = {name: read(name) for name in SCREENS}
     got["reliability"]["outages"] = []
+    cases = {d["id"]: read(f"modelday/{d['id']}/cases") for d in got["modelday"]["days"] if d.get("evidence")}
+    steps = [s["step"] for s in got["specialists"]["steps"]]
+    offers = {"|".join(sorted(c)): http.post("/api/specialists/offers", json={"steps": list(c)}).json()
+              for n in range(1, len(steps) + 1) for c in itertools.combinations(steps, n)}  # fmt: skip
     rows: dict[str, dict[str, Any]] = {}
     for only in ("all", "failed", "severe", "failover", "stopped"):
         for r in read(f"traces?only={only}")["rows"][: 25 if only == "all" else 8]:
@@ -68,7 +92,7 @@ def main(folder: Path, out: Path) -> None:
     got["audit"] = [a for a in got["audit"] if a["who"] != "Demo admin"][:40]
 
     out.mkdir(parents=True, exist_ok=True)
-    record = {"get": got, "traces": traces, "revealed": revealed, "draft": draft, "key": KEY,
+    record = {"get": got, "traces": traces, "revealed": revealed, "draft": draft, "key": KEY, "offers": offers, "cases": cases,
               "estimates": estimates(folder, [s["step_type"] for s in got["whatif"]["steps"]])}  # fmt: skip
     (out / "recorded.json").write_text(json.dumps(_short(record), ensure_ascii=False, separators=(",", ":")))
     page = (STATIC / "index.html").read_text().replace("/static/", "").replace("Agent console", "Agent console preview")

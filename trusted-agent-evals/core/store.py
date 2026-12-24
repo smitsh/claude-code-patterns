@@ -443,11 +443,16 @@ class Store:
     # -- configs ---------------------------------------------------------------------------
 
     def add_config(self, cfg: Config) -> None:
-        row = self.one(sa.select(config).where(config.c.config_id == cfg.config_id))
+        known = sa.select(config.c.hash).where(config.c.config_id == cfg.config_id)
+        row = self.one(known)
         if row is None:
-            self.write(config.insert().values(
-                config_id=cfg.config_id, hash=cfg.hash, body=cfg.model_dump(), prompt_hashes=[]))  # fmt: skip
-        elif row["hash"] != cfg.hash:
+            try:
+                self.write(config.insert().values(
+                    config_id=cfg.config_id, hash=cfg.hash, body=cfg.model_dump(), prompt_hashes=[]))  # fmt: skip
+                return
+            except sa.exc.IntegrityError:
+                row = self.one(known)  # another process added it a moment ago
+        if row["hash"] != cfg.hash:
             raise Refused(f"config {cfg.config_id!r} was already used with other content; give the change a new id")
 
     def get_config(self, config_id: str) -> Config:

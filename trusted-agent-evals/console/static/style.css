@@ -101,3 +101,4 @@ main .card > .row, main .card > div > .row { margin-top: 12px; } textarea { vert
 nav h2 { font-size: 12px; font-weight: 600; color: var(--ink-2); margin: 14px 10px 2px; }
 @media (max-width: 820px) { nav h2 { display: none; } }
 a.button { display: inline-block; padding: 7px 14px; border-radius: 6px; background: var(--accent, #1a5fb4); color: #fff; text-decoration: none; }
+.row input:not([type="checkbox"]):not([type="file"]), .row select { padding: 7px 9px; border: 1px solid var(--axis); border-radius: 6px; background: var(--page); }
