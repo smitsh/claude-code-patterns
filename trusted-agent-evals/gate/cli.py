@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
 import random
 import sys
 import time
@@ -61,10 +63,13 @@ def cmd_run(p: Platform, a) -> None:
 
 def cmd_worker(p: Platform, a) -> None:
     from connectors import sync as connectors
-    from optimize import autofix, ops, specialist
+    from optimize import autofix, moves, ops, specialist
     from optimize.modelday import check
     from replay.evaluate import work
 
+    if a.run:  # a helper for one evaluation, and nothing else
+        work(p, a.run)
+        return
     looked = -1e9
     while True:
         if p.settings.model_day_budget > 0 and not a.once:
@@ -74,6 +79,7 @@ def cmd_worker(p: Platform, a) -> None:
             connectors.sync_all(p)
             ops.watch(p)
         specialist.advance(p, 1)
+        moves.advance(p, 1)
         if not a.once:
             autofix.look(p)
         p.refresh_judge()  # a rubric may have been approved in the console since
@@ -134,6 +140,21 @@ def cmd_customer(a) -> None:
     folder = create(a.name, Path(a.root), a.domain, a.gateway_port, a.console_port)
     print(f"{folder} holds everything for {a.name}. Edit catalog.yaml, add people to users.yaml, then:")
     print(f"docker compose -f {folder / 'compose.yaml'} up -d")
+
+
+def cmd_move(p: Platform, a) -> None:
+    """agenteval leave PROVIDER-OR-MODEL --to MODEL, and agenteval accept MODEL."""
+    from optimize import moves
+
+    by = getpass.getuser()
+    id_ = moves.ask_leave(p, a.leaving, a.to, by) if a.cmd_is == "leave" else moves.ask_accept(p, a.model, by)
+    moves.advance(p, a.processes)
+    d = next(x for x in moves.listing(p) if x["id"] == id_)
+    print(f"{d['verdict'].upper() if d.get('verdict') else 'STOPPED'}: {d['why']}")
+    for x in d.get("checks", []):
+        print(f"  {'pass' if x['passed'] else 'FAIL'}  {x['name']}: {x['detail']}")
+    if d.get("evidence"):
+        print(f"evidence: decision {d['evidence']}")
 
 
 def cmd_worth(p: Platform, a) -> None:
@@ -361,11 +382,28 @@ def cmd_otel(p: Platform, a) -> None:
     print(f"{export(p.store, a.endpoint, a.minutes)} spans sent")
 
 
+def gateway_app():
+    """One of several gateway processes, set up from the environment."""
+    from gateway import keeper
+
+    p = Platform(Settings.from_env())
+    app, engine, *_ = p.gateway()
+    keeper.start(p, engine)
+    return app
+
+
 def cmd_serve(p: Platform, a) -> None:
     import uvicorn
 
     from gateway import keeper
 
+    if a.what == "gateway" and a.processes > 1:
+        # Each process gets its share of the providers' limits.
+        os.environ["GATEWAY_REPLICAS"] = str(p.settings.gateway_replicas * a.processes)
+        uvicorn.run(
+            "gate.cli:gateway_app", factory=True, workers=a.processes, host=a.host, port=a.port, log_level="warning"
+        )
+        return
     if a.what == "gateway":
         app, engine, *_ = p.gateway()
         keeper.start(p, engine)
@@ -412,6 +450,7 @@ def parser() -> argparse.ArgumentParser:
         arg("--quick", action="store_true", help="a tenth of the tasks; the gate will ask for more"), standalone=True)  # fmt: skip
     add("serve", cmd_serve, "Run the gateway or the console", arg("what", choices=["gateway", "console"]),
         arg("--host", default="127.0.0.1"), arg("--port", type=int, default=8000),
+        arg("--processes", type=int, default=1, help="gateway processes on this machine; needs Postgres"),
         arg("--insecure-cookie", action="store_true", help="allow sign-in over plain HTTP, for a laptop only"))  # fmt: skip
     add("customer", cmd_customer, "Write a separate deployment for one more customer", arg("name"), arg("--root", default="customers"),
         arg("--domain", required=True), arg("--gateway-port", type=int, required=True),
@@ -492,6 +531,10 @@ def parser() -> argparse.ArgumentParser:
                 one.add_argument(*flags, **kw)
             one.set_defaults(fn=fn, standalone=False)
     add("today", cmd_today, "Everything that needs a person")
+    add("leave", cmd_move, "Test doing without a provider or a model", arg("leaving"), arg("--to", required=True),
+        arg("--processes", type=int, default=1), arg("--cmd-is", default="leave", help=argparse.SUPPRESS))  # fmt: skip
+    add("accept", cmd_move, "Hold a vendor's agent to the agreed terms on past work", arg("model"),
+        arg("--processes", type=int, default=1), arg("--cmd-is", default="accept", help=argparse.SUPPRESS))  # fmt: skip
     add("worth", cmd_worth, "What was saved, less everything spent to get there")
     add(
         "evidence",

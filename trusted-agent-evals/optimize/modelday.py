@@ -40,11 +40,22 @@ def news(p: Platform) -> list[tuple[str, str]]:
         prices = content_hash(m.prices.model_dump())
         if seen.get(name) == prices:
             continue
-        if seen:
+        if _note(p, name, seen.get(name), prices) and seen:
             found.append((name, "price" if name in seen else "new"))
-        p.store.write(seen_model.delete().where(seen_model.c.model == name),
-                      seen_model.insert().values(model=name, prices=prices, at=now(), first=name not in seen))  # fmt: skip
     return found
+
+
+def _note(p: Platform, name: str, before: str | None, prices: str) -> bool:
+    """False if another worker noticed the same change first."""
+    if before is None:
+        try:
+            p.store.write(seen_model.insert().values(model=name, prices=prices, at=now(), first=True))
+        except sa.exc.IntegrityError:
+            return False
+        return True
+    with p.store.engine.begin() as c:
+        change = seen_model.update().where(seen_model.c.model == name, seen_model.c.prices == before)
+        return c.execute(change.values(prices=prices, at=now(), first=False)).rowcount == 1
 
 
 def check(p: Platform, processes: int = 1) -> list[str]:
@@ -76,7 +87,13 @@ def start(p: Platform, model: str, reason: str = "new", processes: int = 1) -> s
 
 
 def _judge(
-    p: Platform, model: str, processes: int, note, options: list[dict[str, Any]] | None = None, asked: bool = False
+    p: Platform,
+    model: str,
+    processes: int,
+    note,
+    options: list[dict[str, Any]] | None = None,
+    asked: bool = False,
+    dearer: bool = False,
 ) -> dict[str, Any]:
     live = _live_config(p)
     dev = whatif.default_dataset(p)
@@ -89,7 +106,7 @@ def _judge(
         est = whatif.estimate(traces, o["config"], p.catalog)["then"]["cost"]
         tried.append({"where": o["where"], "steps": o["steps"], "config": o["config"].config_id,
                       "estimate": est, "estimated_cut": 1 - est / now_cost})  # fmt: skip
-    worth = [(o, t) for o, t in zip(options, tried, strict=True) if t["estimated_cut"] > 0]
+    worth = [(o, t) for o, t in zip(options, tried, strict=True) if dearer or t["estimated_cut"] > 0]
     out = {"live": live.config_id, "tried": tried, "now_cost": now_cost}
     if not worth:
         return {**out, "verdict": "keep", "why": "It would cost more than what is live today, so no replay was run."}
@@ -107,6 +124,8 @@ def _judge(
         out["payback_days"] = worth_it.check(p, spend, best_case, "The replays")
 
     screen, release = (load_policy(Path(x)) for x in (p.settings.screen_policy, p.settings.release_policy))
+    if dearer:  # the reason for the change is not its cost
+        screen, release = (x.model_copy(update={"min_cost_reduction": None}) for x in (screen, release))
     note(stage=f"replaying {sizes[dev]} development tasks", **out)
     base = _baseline(p, dev, live, processes)
     for o, t in worth:

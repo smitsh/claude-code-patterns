@@ -41,6 +41,7 @@ class Settings:
     screen_policy: str = str(POLICIES / "dev.yaml")
     rollout_policy: str = str(POLICIES / "rollout.yaml")
     neoclouds: str = str(POLICIES / "neoclouds.yaml")
+    acceptance_policy: str = str(POLICIES / "acceptance.yaml")
     ops_policy: str = str(POLICIES / "ops.yaml")
     gateway_replicas: int = 1  # gateway processes that share the providers' limits
     max_wait_s: float = 15.0  # how long a call may wait for room before it is refused

@@ -114,3 +114,20 @@ def test_a_broken_catalog_changes_nothing(ready):
     ready.p.store.write(registry.update().values(active=None))
     with pytest.raises(Refused):
         modelday._test_set(type("P", (), {"adapter": type("A", (), {"name": "other"}), "store": ready.store}))
+
+
+def test_two_workers_notice_a_new_model_once(ready):
+    import threading
+
+    add(ready)
+    ready.p.reload_catalog()
+    found, together = [], threading.Barrier(4)
+
+    def look():
+        together.wait()
+        found.extend(modelday.news(ready.p))
+
+    threads = [threading.Thread(target=look) for _ in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert found == [("next-model", "new")]

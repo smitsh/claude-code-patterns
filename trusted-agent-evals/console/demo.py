@@ -244,13 +244,14 @@ class Traffic:
         os.environ["DEMO_CLOUD_URL"] = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}/v1"
 
     def own_models(self, settings: Settings) -> None:
-        from optimize import specialist
+        from optimize import moves, specialist
 
         def loop():
             p = Platform(settings)
             while True:
                 try:
                     specialist.advance(p, 4)
+                    moves.advance(p, 4)
                 except Exception as e:
                     print(f"own models: {type(e).__name__}")
                 time.sleep(3)
@@ -311,9 +312,11 @@ def make_settings(folder: Path, domain: str = "demo") -> tuple[Settings, dict[st
                              ("release", "policies/noisy-agent")):  # fmt: skip
             shutil.copy(ROOT / (source + ".yaml"), folder / (name + ".yaml"))
         shutil.copy(ROOT / "policies" / "ops.yaml", folder / "ops.yaml")
+        # Looser than a real contract, because the quick demo has only 100 test tasks.
+        (folder / "acceptance.yaml").write_text("{min_success: 0.95, max_severe_rate: 0.03, min_tasks: 100}")
         (folder / "neoclouds.yaml").write_text(yaml.safe_dump({"clouds": {"simulated-neocloud": {
             "base_url": "${DEMO_CLOUD_URL}", "api_key_env": "DEMO_CLOUD_KEY", "approved_for_customer_data": True, "base_models": {
-                "open-model-8b": {"train_usd_per_million": 0.5, "usd_per_hour": 2.5,
+                "open-model-8b": {"train_usd_per_million": 0.5, "usd_per_hour": 2.5, "gpu_tokens_per_s": 4000,
                                   "prices": {"input": 0.1, "cached": 0.1, "output": 0.1}}}}}}))  # fmt: skip
         # Stages of minutes, not days, so that there is something to watch.
         quick = {"stages": [0.2, 0.5], "min_verified": 6, "min_hours": 0, "margin": 0.6}
@@ -327,7 +330,7 @@ def make_settings(folder: Path, domain: str = "demo") -> tuple[Settings, dict[st
         gateway_token=s["gateway_token"], hold_wait_s=600, model_day_budget=1000,
         screen_policy=str(folder / "screen.yaml"), release_policy=str(folder / "release.yaml"),
         rollout_policy=str(folder / "rollout.yaml"), ops_policy=str(folder / "ops.yaml"),
-        neoclouds=str(folder / "neoclouds.yaml"),
+        neoclouds=str(folder / "neoclouds.yaml"), acceptance_policy=str(folder / "acceptance.yaml"),
     ), s["users"]  # fmt: skip
 
 

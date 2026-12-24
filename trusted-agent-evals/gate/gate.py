@@ -119,7 +119,7 @@ def compare(store: Store, baseline: str, candidate: str, policy: Policy) -> dict
     check("priced", unpriced == 0, f"{unpriced} model calls without token counts")
     if policy.min_cost_reduction is not None:
         check("cost", cut is not None and cut > policy.min_cost_reduction,
-              "nothing succeeded" if cut is None else f"{cut:.1%} cheaper per successful task")  # fmt: skip
+              "nothing succeeded" if cut is None else f"{abs(cut):.1%} {'cheaper' if cut >= 0 else 'dearer'} per successful task")  # fmt: skip
 
     disagree = _mean(abs(r["cand"] - r["base"]) for r in rows)
     return {

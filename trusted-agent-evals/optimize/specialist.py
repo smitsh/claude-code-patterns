@@ -38,7 +38,7 @@ from core.store import (
     task,
 )
 from core.trace import unpack
-from optimize import worth
+from optimize import capacity, worth
 
 log = logging.getLogger("specialist")
 LOOK_BACK_DAYS, SAMPLED, MIN_EXAMPLES, MAX_TASKS, STUCK_H = 14, 60, 50, 5000, 6
@@ -48,6 +48,7 @@ class BaseModel(Strict):
     train_usd_per_million: float = Field(ge=0)
     prices: Prices | None = None
     usd_per_hour: float | None = Field(default=None, gt=0)
+    gpu_tokens_per_s: float | None = Field(default=None, gt=0)  # input and output together, as measured by the cloud
 
     @model_validator(mode="after")
     def _priced(self) -> BaseModel:
@@ -101,7 +102,7 @@ def steps(p: Platform) -> list[dict[str, Any]]:
         x["models"][r["model"]] += r["calls"]
         for k in ("calls", "cost", "input", "output"):
             x[k] += r[k] or 0
-        x["latency"] += (r["latency"] or 0) * r["calls"]
+        x["latency"] += float(r["latency"] or 0) * r["calls"]
     total = sum(x["cost"] for x in by.values())
     cases = p.store.one(
         sa.select(sa.func.count(sa.distinct(run.c.task_id)).label("n")).where(*where, run.c.task_id.in_(ours))
@@ -179,15 +180,24 @@ def offers(p: Platform, chosen: list[str]) -> list[dict[str, Any]]:
     a_day = sum(s["calls_per_day"] for s in found)
     paid = sum(s["cost_per_month"] for s in found)
     tokens = (sum(s["calls_per_day"] * s["input"] for s in found), sum(s["calls_per_day"] * s["output"] for s in found))
-    pace = _pace(found)
+    pace, volume = _pace(found), worth.monthly_cases(p)
+    calls, each = volume * sum(s["per_case"] for s in found), sum(tokens) / a_day
+    shape = capacity.profile(p, chosen)
     out = []
     for name, c in clouds(p).items():
         for base, m in c.base_models.items():
             per_token = m.prices.cost(tokens[0], 0, tokens[1]) * 30 if m.prices else None
             gpu = m.usd_per_hour * 24 * 30 if m.usd_per_hour else None
+            gpus = (
+                m.usd_per_hour
+                and m.gpu_tokens_per_s
+                and capacity.plan(
+                    shape, calls, each, m.gpu_tokens_per_s, m.usd_per_hour, per_token / 30 / a_day if m.prices else None
+                )
+            )
             other = per_token if per_token is not None else paid  # what a dedicated GPU has to beat
             out.append({"cloud": name, "base": base, "approved": c.approved_for_customer_data, "api": c.api, "now": paid,
-                        "calls_per_day": a_day, "cases_per_month": pace, "per_token": per_token, "dedicated": gpu,
+                        "calls_per_day": a_day, "cases_per_month": pace, "gpus": gpus or None, "per_token": per_token, "dedicated": gpu,
                         "break_even_calls_per_day": gpu * a_day / other if gpu and other else None})  # fmt: skip
     return out
 
@@ -392,9 +402,10 @@ def register(p: Platform, id_: str, served_as: str) -> dict[str, Any]:
     if not p.store.one(sa.select(seen_model)):
         modelday.news(p)  # nobody has taken stock yet: do it first, or every model would look new
     p.store.write(
+        seen_model.delete().where(seen_model.c.model == row["name"]),
         seen_model.insert().values(
             model=row["name"], prices=content_hash(entry.prices.model_dump()), at=now(), first=True
-        )
+        ),
     )
     row = _set(p, row, "testing", entry=entry.model_dump(mode="json"))
     p.reload_catalog()
@@ -445,9 +456,10 @@ def advance(p: Platform, processes: int = 1) -> list[str]:
                         why="The cloud could not finish the training.",
                         files=trainer.forget(row["record"]["files"]),
                     )
-                elif status == "succeeded" and name:
+                elif status == "succeeded" and name and _claim(p, row):
                     row = _set(p, row, "training", files=trainer.forget(row["record"]["files"]))
                     register(p, row["id"], name)
+                    p.store.write(specialist.update().where(specialist.c.id == row["id"]).values(worker=None))
                 else:
                     continue
             elif _claim(p, row):
@@ -473,7 +485,7 @@ def _claim(p: Platform, row: dict[str, Any]) -> bool:
     with p.store.engine.begin() as c:
         got = c.execute(
             specialist.update()
-            .where(specialist.c.id == row["id"], stale)
+            .where(specialist.c.id == row["id"], specialist.c.status == row["status"], stale)
             .values(worker=uuid.uuid4().hex, touched=now())
         )
         return got.rowcount == 1

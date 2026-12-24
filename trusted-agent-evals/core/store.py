@@ -399,6 +399,24 @@ class Store:
             has_input=record is not None, captured_at=captured_at or now(), expires_at=now() + self.retention,
         ))  # fmt: skip
 
+    def open_task(self, task_id: str, domain: str, config_id: str, agent_id: str | None, external_id: str | None,
+                  parent: str | None = None) -> str:  # fmt: skip
+        """A task and its live run at once. Parallel first calls of one task all get the run that came first."""
+        run_id, t = uuid.uuid4().hex, now()
+        new = run.insert().values(run_id=run_id, task_id=task_id, config_id=config_id, kind="live", repeat=0, parent_run_id=parent,
+                                  status="open", state={}, cost=0.0, latency_ms=0, started_at=t, updated_at=t)  # fmt: skip
+        try:
+            self.write(task.insert().values(task_id=task_id, domain=domain, agent_id=agent_id, external_id=external_id,
+                                            has_input=False, captured_at=t, expires_at=t + self.retention), new)  # fmt: skip
+        except sa.exc.IntegrityError:
+            first = self.one(
+                sa.select(run.c.run_id).where(run.c.task_id == task_id, run.c.kind == "live").order_by(run.c.started_at)
+            )
+            if first:
+                return first["run_id"]
+            self.write(new)  # the task was imported earlier, and has never been live
+        return run_id
+
     def set_record(self, task_id: str, record: dict[str, Any]) -> None:
         self.blobs.put("task:" + task_id, "record", record)
         self.write(task.update().where(task.c.task_id == task_id).values(has_input=True))

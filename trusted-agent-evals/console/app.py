@@ -28,7 +28,7 @@ from gate.gate import rollback
 from gateway.guard import decide_hold
 from graders import rubric, rulebook
 from graders.rubric import Criterion
-from optimize import edges, modelday, ops, specialist, worth
+from optimize import edges, modelday, moves, ops, specialist, worth
 from optimize.whatif import Change
 
 ROLES = {
@@ -102,6 +102,15 @@ class Training(Steps):
     base: str
     agreed: bool = False
     anyway: bool = False
+
+
+class Leave(BaseModel):
+    leaving: str
+    to: str
+
+
+class Vendor(BaseModel):
+    model: str
 
 
 class Served(BaseModel):
@@ -425,6 +434,31 @@ def create_console(
         specialist.register(p, id_, body.served_as)
         log(user, "registered own model", id_)
         return {}
+
+    @app.get("/api/moves")
+    def big_moves(user: Annotated[User, may("overview")]):
+        p.reload_catalog()
+        models = [
+            {"name": k, "provider": m.provider, "approved": m.approved_for_customer_data}
+            for k, m in p.catalog.models.items()
+        ]
+        return {
+            "moves": moves.listing(p),
+            "models": models,
+            "terms": moves.terms(p).model_dump() | {"needed": moves.needed(moves.terms(p))},
+        }
+
+    @app.post("/api/moves/leave")
+    def leave(body: Leave, user: Annotated[User, may("release")]):
+        id_ = moves.ask_leave(p, body.leaving, body.to, user.name)
+        log(user, "asked for a test without", f"{body.leaving}, with {body.to}")
+        return {"id": id_}
+
+    @app.post("/api/moves/accept")
+    def accept(body: Vendor, user: Annotated[User, may("release")]):
+        id_ = moves.ask_accept(p, body.model, user.name)
+        log(user, "asked for an acceptance test", body.model)
+        return {"id": id_}
 
     @app.get("/api/worth")
     def net_benefit(user: Annotated[User, may("overview")]):

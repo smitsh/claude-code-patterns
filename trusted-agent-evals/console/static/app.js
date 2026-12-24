@@ -350,6 +350,8 @@ const screens = {
       const scale = (o) => (o.cases_per_month ? r.cases_per_month / o.cases_per_month : 1);
       box.replaceChildren(h("h3", {}, "What these steps cost"), table([["At", (o) => h("div", {}, o.cloud, h("div", { class: "small muted" }, o.base))], ["Today, a month", (o) => money(o.now * scale(o)), true], ["There, per token", (o) => (o.per_token === null ? none : money(o.per_token * scale(o))), true],
         ["There, dedicated GPU", (o) => (o.dedicated === null ? none : money(o.dedicated)), true], ["A GPU is cheaper from", (o) => (o.break_even_calls_per_day === null ? none : `${count(o.break_even_calls_per_day)} calls a day`), true]], offers, "No neocloud is set up. List one in NEOCLOUDS."),
+        ...offers.filter((o) => o.gpus).map((o) => h("p", {}, h("strong", {}, `${o.base} at ${o.cloud}: `), `${plural(o.gpus.gpus, "GPU")} would carry the busiest minutes alone, ${share(o.gpus.used, 0)} used on average, for ${money(o.gpus.gpu_cost)} a month. `,
+          o.gpus.mix && (o.gpus.mix.gpus ? `Cheapest: ${plural(o.gpus.mix.gpus, "GPU")}, with ${share(o.gpus.mix.per_token_calls)} of calls paid per token, for ${money(o.gpus.mix.cost)}.` : `Cheapest: no GPU of your own, all paid per token, for ${money(o.gpus.mix.cost)}.`))),
         h("p", { class: "small muted" }, `At ${count(r.cases_per_month)} cases a month. Token prices only; the replays measure the real difference.`),
         can && names.length > 0 && h("div", { class: "form" }, h("label", {}, "Name", name), h("label", {}, "Train", where),
           h("label", { class: "check" }, ok, " My company agrees to train on these verified examples there, and the terms of the model that wrote them allow it."), h("label", { class: "check" }, anyway, " Go ahead even if it won't pay for itself soon."),
@@ -371,7 +373,7 @@ const screens = {
   } },
 
   modelday: { name: "New models", needs: "overview", live: true, async draw() {
-    const r = await api("modelday");
+    const r = await api("modelday"), days = r.days.filter((d) => ["new", "price", "asked"].includes(d.reason));
     const reason = { new: "New in the catalog", price: "Its price changed", asked: "Asked for by a person" };
     const one = (d) => {
       const t = d.result && d.result.test, box = h("div", {});
@@ -406,7 +408,31 @@ const screens = {
     return [heading("New models", "When a model is added or a price changes, it is tried on your own past work, and the verdict lands here. Nothing switches until a person says so."),
       r.can_launch && allowed("modelday", "release") && !r.days.some((d) => d.model === "next-model") && card("Try a model launch", "Demo only. A provider releases next-model at a third of the price. It takes a minute or two to test.", button("Launch next-model", async () => { await api("demo/launch", {}); await new Promise((ok) => setTimeout(ok, 1500)); await render(); }, { class: "main" })),
       !r.automatic && card(null, null, h("p", {}, "Automatic tests are off. Set MODEL_DAY_BUDGET to what one test may cost.")),
-      r.days.length ? r.days.map(one) : card(null, null, h("p", { class: "muted" }, "No new model or price since the last look."))];
+      days.length ? days.map(one) : card(null, null, h("p", { class: "muted" }, "No new model or price since the last look."))];
+  } },
+
+  moves: { name: "Vendors", needs: "overview", live: true, async draw() {
+    const r = await api("moves"), can = allowed("moves", "release"), ready = r.models.filter((m) => m.approved);
+    const choose = (label, list) => h("select", { "aria-label": label }, list.map((x) => h("option", { value: x }, x)));
+    const busy = (d) => d.status === "queued" || d.status === "running";
+    const state = (d) => busy(d) && h("p", {}, mark("wait", d.stage[0].toUpperCase() + d.stage.slice(1)), " You don't have to stay here.");
+    const leave = (d) => { const tried = d.tried && d.tried[0], t = tried && (tried.test || tried.dev);
+      const title = busy(d) ? `Testing work without ${d.leaving}` : d.status === "stopped" ? `Leaving ${d.leaving} could not be tested` : d.verdict === "switch" ? `You can leave ${d.leaving}` : d.verdict === "none" ? `${d.leaving} is not in use` : `Leaving ${d.leaving} would cost quality`;
+      return card(title, `Its work would go to ${d.model}. Asked for by ${d.by}, ${when(d.at)}.`, state(d), d.why && h("p", {}, d.why),
+        t && h("div", { class: "tiles" }, tile("Cost per successful task", `${money(t.cost_before)} → ${money(t.cost)}`, `${share(Math.abs(t.cut))} ${t.cut >= 0 ? "lower" : "higher"}, measured on ${plural(t.tasks, "past task")}`), tile("Success", `${share(t.success_before)} → ${share(t.success)}`, `${plural(t.worse, "case")} worse, ${count(t.better)} better`), tile("Severe errors", `${share(t.severe_before, 2)} → ${share(t.severe, 2)}`, "Share of runs")),
+        t && t.failed.length > 0 && h("ul", {}, t.failed.map((f) => h("li", {}, f))),
+        d.backup_of && d.backup_of.length > 0 && h("p", {}, mark("wait", `${d.backup_of.join(", ")} would lose a backup. Name another one in the catalog first.`)),
+        d.approved_by && h("p", {}, mark("good", `Approved by ${d.approved_by}`)),
+        can && d.verdict === "switch" && !d.approved_by && !d.outdated && button("Start the switch", async () => { if (await agree(`Move everything ${d.leaving} does to ${d.model}? It begins with a small share of new tasks and grows only while it holds up. Your name is recorded.`, "Start")) { await api(`releases/${d.evidence}/approve`, {}); await render(); } }, { class: "main" })); };
+    const accept = (d) => card(busy(d) ? `Testing ${d.model} against the agreed terms` : d.status === "stopped" ? `${d.model} could not be tested` : d.verdict === "accept" ? `${d.model} meets the terms` : `${d.model} does not meet the terms`, `Acceptance test, asked for by ${d.by}, ${when(d.at)}.`, state(d), d.why && h("p", {}, d.why),
+      d.checks && table([["Term", (x) => x.name], ["Result", (x) => (x.passed ? mark("good", "Met") : mark("bad", "Not met"))], ["Measured", (x) => x.detail]], d.checks));
+    const from = choose("Leave", [...new Set(r.models.flatMap((m) => [m.provider, m.name]))]), to = choose("Move its work to", ready.map((m) => m.name)), vendor = choose("Agent or model", ready.map((m) => m.name)), t = r.terms;
+    const fits = () => { const gone = r.models.find((m) => m.name === from.value); for (const x of to.options) x.disabled = r.models.some((m) => m.name === x.value && (gone ? m === gone : m.provider === from.value)); if (to.selectedOptions[0].disabled) to.value = ([...to.options].find((x) => !x.disabled) || {}).value; };
+    from.addEventListener("change", fits); fits();
+    return [heading("Vendors", "Change providers, or hold a vendor's agent to agreed terms, on your own past work first."),
+      can && h("div", { class: "tiles" }, card("Leave a provider", "Finds what would happen if everything it does moved elsewhere.", h("div", { class: "form" }, h("label", {}, "Leave", from), h("label", {}, "Move its work to", to), h("div", { class: "row" }, button("Test it", async () => { await api("moves/leave", { leaving: from.value, to: to.value }); await render(); }, { class: "main" })))),
+        card("Acceptance test", `At least ${share(t.min_success)} success and at most ${share(t.max_severe_rate, 2)} severe errors, proven on ${count(t.needed)} or more cases.`, h("div", { class: "form" }, h("label", {}, "Agent or model", vendor), h("div", { class: "row" }, button("Test it", async () => { await api("moves/accept", { model: vendor.value }); await render(); }, { class: "main" }))))),
+      r.moves.map((d) => (d.reason === "leaving" ? leave(d) : accept(d)))];
   } },
 
   models: { name: "Models", needs: "overview", async draw() {
@@ -591,7 +617,7 @@ async function traceView(id) {
 
 let me = null, timer = null, turn = 0;
 const menu = {
-  "": ["today", "overview", "business"], Improve: ["savings", "whatif", "own", "modelday", "models"], Release: ["releases", "reliability"],
+  "": ["today", "overview", "business"], Improve: ["savings", "whatif", "own", "modelday", "models"], Release: ["moves", "releases", "reliability"],
   Check: ["review", "hints", "rulebook", "rubrics", "edges", "traces"], "Set up": ["connectors", "evidence", "audit"],
 };
 const app = document.getElementById("app");

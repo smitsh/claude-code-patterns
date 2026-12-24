@@ -18,4 +18,5 @@
 #         train_usd_per_million: 0.50
 #         prices: {input: 0.10, cached: 0.10, output: 0.10}
 #         usd_per_hour: 2.50
+#         gpu_tokens_per_s: 4000 # input and output together, from the cloud's benchmark; used to plan GPUs
 clouds: {}

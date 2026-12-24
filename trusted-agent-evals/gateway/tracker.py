@@ -116,11 +116,13 @@ class Tracker:
         external = headers.get("x-external-id") or self.adapter.external_id(body["messages"])
         if self.over_budget and not parent:  # tasks that are under way may finish
             self.over_budget(headers.get("x-agent-id"))
-        self.store.add_task(task_id, self.adapter.name, agent_id=headers.get("x-agent-id"), external_id=external)
         # A task keeps the config it started with, so a release never breaks its cache half way.
-        if parent:
-            return self.store.start_run(task_id, self.store.get_run(parent)["config_id"], "live", parent=parent)
-        return self.store.start_run(task_id, pick(self.store, task_id, self.store.registry()["active"]), "live")
+        cfg = (
+            self.store.get_run(parent)["config_id"]
+            if parent
+            else pick(self.store, task_id, self.store.registry()["active"])
+        )
+        return self.store.open_task(task_id, self.adapter.name, cfg, headers.get("x-agent-id"), external, parent)
 
     def _mode(self, cfg: Config, body: dict[str, Any]) -> str:
         if not cfg.changes_requests:
